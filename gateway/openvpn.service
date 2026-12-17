@@ -1,0 +1,17 @@
+[Unit]
+Description=Straylight OpenVPN
+Requires=nftables.service straylight-secrets.service
+After=network-online.target nftables.service straylight-secrets.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+RuntimeDirectory=straylight-openvpn
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/bin/chown nobody:nogroup /run/straylight-openvpn
+ExecStart=/usr/local/sbin/openvpn --config /etc/openvpn/server/server.conf
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

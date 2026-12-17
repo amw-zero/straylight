@@ -1,0 +1,141 @@
+# Operations
+
+This is an initial single-owner deployment. The gateway runs native OpenVPN, Caddy, and Authelia under systemd. Caddy uses IMDSv2 instance-role credentials for DNS-01. The same instance role can read exactly one Secrets Manager secret; application instances have no IAM role. SSM handles deployment and emergency administration. VPN addressing is fixed at `10.8.0.0/24`.
+
+## Prepare and provision
+
+Choose an AWS account/region, check that both CIDRs avoid your networks, and use a delegated public Route 53 hosted zone. Terraform does not buy a domain. Select and verify a Debian 13 **amd64** AMI from a trusted publisher in that region; it must include cloud-init, Python 3, and the `admin` user. Pin its ID in `terraform.tfvars`. Custom app AMIs must have their runtime and packages installed before launch.
+
+The default deployment creates two EC2 instances (`t3.micro` gateway with 1 GiB RAM and `t3.nano` demo with 512 MiB RAM), 28 GiB of encrypted gp3 root storage, one Elastic IP, two DNS records, networking, a gateway IAM role, and one Secrets Manager secret container. These are starting sizes for one owner and a minimal demo; measure memory and VPN throughput after deployment, and size real applications independently. No SSH key pair is needed by default. Check current regional EC2, public IPv4, EBS, Route 53, Secrets Manager, data-transfer, and CPU-credit prices before applying; retained volumes and any manual snapshots also cost money. Obtain approval for the exact saved plan and cost estimate before any live change, as required by [the architecture](ARCHITECTURE.md).
+
+At 730 hours/month in `us-east-1`, the base estimate is about **$18.20/month**: $7.59 gateway compute, $3.80 demo compute, $2.24 storage, $3.65 public IPv4, $0.50 for an existing standard hosted zone, and $0.40 for one secret. Domain registration, API/DNS queries, traffic, CPU-credit overages, and backups are additional. See [EC2 pricing](https://aws.amazon.com/ec2/instance-types/t3/), [EBS pricing](https://aws.amazon.com/ebs/pricing/), [IPv4 pricing](https://aws.amazon.com/vpc/pricing/), [DNS pricing](https://aws.amazon.com/route53/pricing/), and [secret pricing](https://aws.amazon.com/secrets-manager/pricing/).
+
+Deployment requires Python 3, Terraform, and AWS CLI. Use a named profile with temporary credentials and MFA. For a personal account, current AWS CLI supports browser sign-in with `aws login`; an existing IAM Identity Center profile can use `aws sso login` instead. Use a dedicated administrative identity rather than routine root-user access. Both Terraform and AWS CLI honor `AWS_PROFILE`.
+
+```sh
+cp terraform/terraform.tfvars.example terraform/terraform.tfvars
+# Edit the file, then authenticate with AWS and MFA.
+aws login --profile straylight
+export AWS_PROFILE=straylight
+./deploy --plan
+./deploy
+```
+
+`./deploy` initializes/validates Terraform, shows a saved plan, and asks you to type `deploy` before applying that exact plan. On first deployment it creates an empty secret and stops with initialization instructions; application services are not configured yet. Populate the secret once as described below, then rerun `./deploy`. Later runs wait for SSM/cloud-init, send only public configuration through Run Command, and ask the gateway to read its own secret. No secret values pass through the deploy process. Caddy reloads for route changes; services restart when their configuration or credentials change. VPN restarts disconnect clients. `--plan` stops before applying or configuring the gateway.
+
+The deploy identity needs Terraform provisioning permissions, Secrets Manager `ListSecretVersionIds` metadata access, and SSM `DescribeInstanceInformation`, `SendCommand`, and `GetCommandInvocation` on this gateway and the `AWS-RunShellScript` document. Restrict `iam:PassRole` to the gateway role. It does not need to read secret values for routine deployment. The separate initialization identity needs `ListSecretVersionIds` and `PutSecretValue` on this one secret. The gateway role has only `GetSecretValue` for that secret and cannot create/change secret versions. No static AWS access keys are installed. Device profile import, WebAuthn enrollment, and real-device acceptance checks remain manual.
+
+Keep Terraform state private, encrypted, and backed up outside Git; the default backend is local. Terraform manages the secret's metadata and policy, never a `secret_version` or decrypted secret data source. Saved plans are temporary and contain public configuration, not secret values. AWS login still creates a temporary authenticated session on the machine where it runs. To avoid installing deploy tools or retaining an AWS CLI session on your laptop, run this repository in AWS CloudShell with Terraform installed there. Back up its Terraform state securely; CloudShell storage is not a substitute for a state backup. Application instances have no public IP, IPv6 allocation, default internet route, or general egress.
+
+Gateway bootstrap installs Debian security updates for its dependencies, builds OpenVPN **2.7.10** against Debian's OpenSSL **3.5+**, builds Caddy **2.11.9** with Route 53 module **1.6.3** using xcaddy **0.4.7**, and installs Authelia **4.39.28** and SSM Agent **3.3.6133.0**. Release archives are checksum checked; Go modules use Go's checksum database. Builds run with limited concurrency and 2 GiB of temporary swap on the encrypted root volume, removed when bootstrap exits; the services normally run without swap. Allow tens of minutes for initial builds on the small gateway. These are deliberate version pins; review advisories before deployment or upgrades. The Debian package repository remains the source of maintained OS security patches.
+
+For emergency access, use the AWS console's browser-based Session Manager terminal with IAM access limited to this instance. A local CLI session also works if you choose to install the Session Manager plugin; it is not needed by `./deploy`:
+
+```sh
+aws ssm start-session --target i-GATEWAY
+sudo cloud-init status --wait
+sudo test -f /opt/straylight/bootstrap-complete
+sudo journalctl -u cloud-final --no-pager
+```
+
+Bootstrap enables the gateway services for reboot but leaves them stopped for first-time setup. `straylight-secrets.service` loads credentials before OpenVPN and Authelia on each boot; startup fails closed if AWS access or the secret is unavailable. A running gateway uses its loaded credentials rather than calling Secrets Manager for each request. Runtime files live under `/run/straylight`, on the OS's volatile runtime filesystem: VPN private keys and the auth environment are `0600`, the user database is `0640 root:authelia`, and the public CRL is readable by the unprivileged OpenVPN worker. The unit keeps this directory available for the lifetime of the services. Caddy certificate storage and the Authelia database remain on encrypted EBS. Never paste secret values into Run Command parameters or shell commands; the retrieval helper suppresses sensitive error details in logs.
+
+## One-time secret initialization and device certificates
+
+On a separate trusted machine, outside this repository, use a maintained Easy-RSA installation and OpenVPN CLI. Keep the CA signing key encrypted and offline. An example RSA PKI (replace the domain):
+
+```sh
+export EASYRSA_PKI="$PWD/pki"
+export EASYRSA_ALGO=rsa
+export EASYRSA_KEY_SIZE=3072
+easyrsa init-pki
+easyrsa build-ca
+EASYRSA_CERT_EXPIRE=365 easyrsa build-server-full vpn.example.net nopass
+EASYRSA_CERT_EXPIRE=90 easyrsa build-client-full phone
+EASYRSA_CERT_EXPIRE=90 easyrsa build-client-full laptop
+EASYRSA_CRL_DAYS=30 easyrsa gen-crl
+openvpn --genkey secret tls-crypt.key
+```
+
+Keep the signing key on encrypted offline media, separate from your laptop's normal disk and from the gateway. This signing operation is deliberately a one-time external trust step, with occasional renewals. Prepare only the five issued gateway files: `ca.crt`, the server certificate renamed `server.crt`, its private key renamed `server.key`, `crl.pem`, and `tls-crypt.key`. The server common name must equal the client's `verify-x509-name` value. Never put `ca.key` in the gateway's secret or upload it to the gateway.
+
+Initialize the secret from a trusted provisioning environment, such as AWS CloudShell, using your administrative AWS session. Only the issued server files need to be made available there; they do not need to live on the deployment laptop. The helper reads those five named files, prompts for your owner password without echo, hashes it with Argon2id (64 MiB memory, three iterations), generates persistent random authentication keys, and writes directly to Secrets Manager. It never prints the secret or the password and refuses to overwrite an existing secret. Run these commands in that provisioning environment, not in an SSM Run Command:
+
+```sh
+python3 -m pip install --user 'argon2-cffi==25.1.0'
+python3 tools/initialize-secret.py \
+  --secret-arn arn:aws:secretsmanager:REGION:ACCOUNT:secret:straylight/gateway-SUFFIX \
+  --vpn-files /path/to/issued-server-files
+```
+
+Use the secret ARN printed by the initial `./deploy`. Remove temporary uploaded server-file copies from the provisioning environment after successful initialization. Keep your normal password in your password manager; only its hash is stored in the secret. No Vault server, permanent laptop secret directory, or local SSH key is needed. Rerun `./deploy` to finish gateway configuration.
+
+The secret's JSON schema is the five VPN file names above plus `password_hash`, `session_secret`, `storage_encryption_key`, and `jwt_secret`. The final three values must each be 32 cryptographically random bytes encoded as 64 lowercase hexadecimal characters. The helper creates these automatically. Do not regenerate `storage_encryption_key` while retaining the Authelia database: it encrypts authenticator registrations and other stored state. Updates to VPN credentials must preserve all authentication fields. The gateway rejects unexpected fields, including `ca.key`.
+
+Make a unique profile for each device from [client.ovpn.example](gateway/client.ovpn.example), correcting the hostname and embedding or securely packaging its CA, certificate, encrypted private key, and tls-crypt key. Deliver profiles over a trusted channel; store recovery copies encrypted. The shared tls-crypt key conceals the control channel; unique certificates identify devices. Neither side allows a classical key-exchange group or compression.
+
+Renew device certificates before 90 days, the server before 365 days, and the CRL **before 30 days**. To revoke a lost device, use `easyrsa revoke phone`, generate a fresh CRL, update only `crl.pem` in the existing Secrets Manager JSON value from your trusted provisioning environment, and run `./deploy`. Preserve the other fields. The script restarts OpenVPN and Caddy when VPN credentials change; this terminates all current VPN sessions, including the revoked device. Test that it cannot reconnect. A missing or expired CRL is an outage to repair, never a reason to disable revocation checks.
+
+## Local user and MFA
+
+The initialization helper creates the single `owner` user's Argon2id password hash and three persistent auth secrets in Secrets Manager. On boot/deploy, the gateway generates `/run/straylight/auth/users.yml` and `/run/straylight/auth/secrets.env` from that secret; these runtime files disappear on reboot and are fetched again. The owner email comes from `acme_email`. No password or hash is a Terraform input. Preserve the same storage encryption key when restoring SQLite.
+
+`./deploy` starts the configured services and checks their status and Authelia's health endpoint. Check journals if it reports an error. Certificate issuance is asynchronous. Access initially uses the Let's Encrypt **staging** directory, whose certificates browsers do not trust. Inspect issuance with a diagnostic client first. Change `acme_directory` to the production URL below and rerun `./deploy`. Verify production browser trust before entering real credentials.
+
+```hcl
+acme_directory = "https://acme-v02.api.letsencrypt.org/directory"
+```
+
+Connect the VPN and visit `https://auth.apps.example.net`. Log in with the local password, then register a WebAuthn authenticator with user verification. This is password **plus** WebAuthn MFA. Register a second authenticator and keep it separately. TOTP and remember-me are disabled. Idle timeout is 15 minutes; absolute lifetime is eight hours. Sessions are in memory and restart logs users out; encrypted SQLite persists authenticator registrations.
+
+For initial enrollment and recovery, the single-owner setup writes identity-verification notifications to `/var/lib/authelia/notifications.txt`, readable only by the Authelia user/root. Read the current enrollment link/code through a trusted administrative session, use it only in the expected auth portal, then remove the file. No email is sent. Authelia recommends another notifier for general production use; this local procedure deliberately requires administrative access and must be verified before storing real data. Web password reset is disabled: update only `password_hash` in Secrets Manager using a trusted provisioning environment, then run `./deploy`; leave persistent encryption keys unchanged. For a lost authenticator, use the second registered device; if both are lost, use the version-matched `authelia storage user webauthn --help` administrative removal commands, then reenroll through the same controlled notification procedure. Do not edit SQLite tables directly or weaken the two-factor policy.
+
+## Application changes and updates
+
+Add an entry to `applications`, setting its prepared AMI, port, storage, and optional offline-compatible user data. Entries using the base AMI run the disposable demo unless custom user data is supplied; a custom AMI keeps its baked services. Plan/apply updates that app independently. Each app gets a separate security group allowing its HTTP port only from the gateway group. There is no application IAM role, secret access, or DNS-write access. Backends must not trust client-supplied identity headers through another ingress path. All apps under this cookie domain must be owner-trusted and implement their own CSRF protections.
+
+User data is **initial bootstrap only**; Terraform deliberately ignores later changes to gateway user data so application changes do not replace or reboot the shared gateway. After adding/replacing an app, or changing gateway configuration/ACME settings, run:
+
+```sh
+./deploy
+```
+
+The script installs routes using the current backend IPs and keeps `/etc/caddy/Caddyfile.previous` for rollback. Wildcard DNS/TLS and the common MFA policy need no per-app change. Backends intentionally cannot download packages. Build replacement AMIs on an internet-connected build machine, verify them, and change only the app's `ami_id`; restore persistent data before routing traffic. If direct artifact transfer becomes necessary, explicitly configure the optional `ssh_public_key` and use SSH ProxyJump through the VPN gateway with administrator-held keys and no agent forwarding. Only then are backend SSH rules/key pairs created. SSH is not a deployment prerequisite. Do not add NAT or enable IP forwarding for updates.
+
+Gateway binary upgrades are explicit maintenance: review version pins/checksums and upstream changes, back up persistent state, test a replacement in isolation, and restore state before switching the Elastic IP. `./deploy` applies current gateway configuration and units; changes to the build installer/binary versions require a deliberate rebuild. Use `terraform plan -replace=aws_instance.gateway` for a reviewed rebuild, then reprovision/restore credentials and state. Avoid rerunning the installer against live state without a maintenance window. Recheck the hybrid negotiation and negative paths after any VPN/TLS/client upgrade.
+
+## Backup, restore, and rollback
+
+Known disk state is `/etc/openvpn/server` and `/etc/authelia` (public configuration), `/var/lib/authelia`, `/var/lib/caddy`, and each app's data directory (demo: `/srv/demo`). Secrets Manager holds the persistent credential value; `/run/straylight` contains only runtime copies and is not a backup target. Keep the CA and backup authenticators separately. Root EBS volumes are encrypted and retained on termination, including `terraform destroy`; record volume IDs before changes. Retained volumes require manual cleanup after verified recovery. Removing an app removes its network access and instance but keeps its volume.
+
+Snapshot schedules and retention are intentionally pending owner approval. Before real data, approve a schedule/retention and perform an isolated restore. Stop writes (including Authelia) or use application-supported database backups before snapshots. Preserve access to the secret version matching the Authelia database, especially its storage encryption key. EBS snapshots of these encrypted volumes remain encrypted. Restrict snapshot access and do not make them public. Terraform destruction schedules the secret for deletion with a 30-day recovery window; recover it before that window expires if needed. That recovery window is not an independent backup. Snapshots do not preserve offline CA or device recovery material.
+
+For recovery, use the console's SSM terminal first. If the agent/OS fails, stop the gateway, attach its retained root volume to a controlled recovery instance in the same availability zone, and repair/copy its disk state. Rebuild using the pinned AMI/configuration, restore persistent directories with correct ownership, retain the same Secrets Manager value, and run `./deploy`. Runtime credentials are fetched again rather than copied from a laptop. Check EIP association and `vpn` DNS. Run the acceptance tests against restored test data before serving real apps. Terraform provisions infrastructure, not automatic data recovery.
+
+Rollback a bad route change by restoring the previous Caddyfile and reloading. Roll back an app with its previous AMI and restored data, then refresh routes. After an unsuccessful initial deployment, review `terraform plan -destroy` before cleanup; an existing hosted zone is never destroyed. Preserve volumes until recovery is proven, then explicitly delete unwanted volumes/snapshots. The gateway is a single point of failure.
+
+## Acceptance evidence
+
+`python3 -m unittest discover -s tests` checks the deployment workflow using fake CLIs, secret redaction/permissions, initialization safeguards, and failure handling. `terraform -chdir=terraform test` uses a mocked AWS provider and creates no resources. It checks network constraints, encrypted storage, a second app, CIDR overlap rejection, and deployment without SSH keys. Local syntax checks do not establish AWS or device behavior. Every live acceptance ID in [ARCHITECTURE.md](ARCHITECTURE.md) is currently **PENDING**:
+
+| IDs | Required evidence after approved provisioning |
+| --- | --- |
+| N1, A4 | Inspect SGs/routes/public addresses; from authorized external devices test public TCP 22/80/443 and app ports fail. From an unrelated app/VPC host, backend HTTP must fail. |
+| N2 | Test trusted, untrusted, missing, wrong-server-name, expired, and revoked certificates, including disconnection of an active revoked device. |
+| N3 | Record exact OpenVPN/client/OpenSSL builds, initial and rekey negotiated TLS group, and AES-256-GCM. Test each actual iOS/desktop device; force a classical-only client (`tls-groups X25519`) and require rejection. |
+| N4 | Inspect client routes/public IP; test other clients, backend private IPs, metadata, gateway VPC IP, ports 9091/2019, and arbitrary forwarding are inaccessible over the tunnel. |
+| T1 | Test DNS on real Wi-Fi/cellular, production certificate trust, staging issuance and renewal without opening TCP 80/443. |
+| A1–A3 | Test no-session, password-only, MFA, logout, idle/absolute expiry, SSO across two apps, altered cookies, unknown hosts, spoofed headers, alternate IP/ports, and Authelia outage. Protected content must never appear on denial. |
+| O1–O3 | Inspect `ss -lntup`, `nft list ruleset`, systemd/journals; reboot; restore encrypted test data; add a second app and perform an offline update. |
+
+For N3, the configured `tls-groups X25519MLKEM768` allowlist and `openssl list -tls-groups -tls1_3` establish only configuration/support. OpenVPN's `--show-groups` lists legacy EC groups and omits the hybrid group. Save actual connection logs (`journalctl -u straylight-openvpn`) showing the negotiated group, including after `reneg-sec` rekey. If this build does not report the group, use reliable handshake diagnostics and document how it was observed. A generic cipher list is insufficient. If any required device fails or the group cannot be observed, **stop onboarding** and report the blocker; no classical fallback is permitted. A successful hybrid exchange does not make classical certificate authentication post-quantum.
+
+Record sanitized PASS/FAIL/PENDING evidence per architecture ID without cookies, enrollment codes, private keys, or full client profiles.
+
+## References
+
+- [OpenVPN Community 2.7 manual](https://openvpn.net/community-docs/community-articles/openvpn-2-7-manual/) and [pinned server release](https://github.com/OpenVPN/openvpn/releases/tag/v2.7.10).
+- [Caddy forward-auth integration](https://www.authelia.com/integration/proxies/caddy/) and [Route 53 plugin](https://github.com/caddy-dns/route53).
+- [Authelia WebAuthn](https://www.authelia.com/configuration/second-factor/webauthn/), [session semantics](https://www.authelia.com/configuration/session/introduction/), and [filesystem notifier limitations](https://www.authelia.com/configuration/notifications/file/).
+- [AWS SSM on Debian](https://docs.aws.amazon.com/systems-manager/latest/userguide/agent-install-deb.html).
+- [Temporary AWS credentials with Terraform](https://docs.aws.amazon.com/prescriptive-guidance/latest/terraform-aws-provider-best-practices/security.html), [Secrets Manager role permissions](https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_iam-policies.html), and [secret encryption](https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html).

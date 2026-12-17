@@ -1,0 +1,24 @@
+[Unit]
+Description=Straylight authentication
+Requires=straylight-secrets.service
+After=network-online.target straylight-secrets.service
+Wants=network-online.target
+
+[Service]
+User=authelia
+Group=authelia
+EnvironmentFile=/run/straylight/auth/secrets.env
+StateDirectory=authelia
+StateDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/local/bin/authelia config validate --config /etc/authelia/configuration.yml
+ExecStart=/usr/local/bin/authelia --config /etc/authelia/configuration.yml
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

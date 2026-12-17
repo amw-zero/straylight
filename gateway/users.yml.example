@@ -1,0 +1,6 @@
+users:
+  owner:
+    disabled: false
+    displayname: Owner
+    password: 'REPLACE_WITH_ARGON2ID_HASH'
+    email: owner@example.net

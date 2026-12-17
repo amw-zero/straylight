@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+install -d -m 755 /srv/demo
+printf '%s\n' 'Straylight private application' > /srv/demo/index.html
+cat > /etc/systemd/system/demo.service <<'UNIT'
+[Unit]
+Description=Disposable private HTTP application
+After=network.target
+
+[Service]
+User=nobody
+WorkingDirectory=/srv/demo
+ExecStart=/usr/bin/python3 -m http.server ${port} --bind 0.0.0.0
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now demo

@@ -1,0 +1,137 @@
+data "aws_route53_zone" "main" {
+  zone_id      = var.hosted_zone_id
+  private_zone = false
+
+  lifecycle {
+    postcondition {
+      condition     = !self.private_zone
+      error_message = "Use an existing public hosted zone."
+    }
+  }
+}
+
+locals {
+  domain = trimsuffix(data.aws_route53_zone.main.name, ".")
+  gateway_files = merge(
+    { for name in ["install.sh", "firewall.nft", "openvpn.conf", "openvpn.service", "caddy.service", "authelia.service", "secrets.py", "secrets.service"] :
+      name => file("${path.module}/../gateway/${name}")
+    },
+    {
+      "Caddyfile" = templatefile("${path.module}/../gateway/Caddyfile.tftpl", {
+        domain         = local.domain
+        hosted_zone_id = var.hosted_zone_id
+        acme_email     = var.acme_email
+        acme_directory = var.acme_directory
+        applications   = { for name, app in var.applications : name => "${aws_instance.application[name].private_ip}:${app.port}" }
+      })
+      "authelia.yml" = templatefile("${path.module}/../gateway/authelia.yml.tftpl", { domain = local.domain })
+      "settings.json" = jsonencode({
+        region      = var.aws_region
+        secret_arn  = aws_secretsmanager_secret.gateway.arn
+        owner_email = var.acme_email
+      })
+    }
+  )
+}
+
+resource "aws_key_pair" "admin" {
+  count = var.ssh_public_key == null ? 0 : 1
+
+  key_name_prefix = "${var.name}-"
+  public_key      = var.ssh_public_key
+}
+
+resource "aws_instance" "application" {
+  for_each = var.applications
+
+  ami                         = coalesce(each.value.ami_id, var.ami_id)
+  instance_type               = each.value.instance_type
+  subnet_id                   = aws_subnet.private.id
+  associate_public_ip_address = false
+  vpc_security_group_ids      = [aws_security_group.application[each.key].id]
+  key_name                    = var.ssh_public_key == null ? null : aws_key_pair.admin[0].key_name
+  user_data = each.value.user_data != null ? each.value.user_data : (
+    each.value.ami_id == null ? templatefile("${path.module}/../app/demo.sh.tftpl", { port = each.value.port }) : null
+  )
+  user_data_replace_on_change = true
+
+  metadata_options {
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  root_block_device {
+    encrypted             = true
+    volume_type           = "gp3"
+    volume_size           = each.value.volume_size
+    delete_on_termination = false
+  }
+
+  tags       = { Name = "${var.name}-${each.key}" }
+  depends_on = [aws_route_table_association.private]
+}
+
+resource "aws_instance" "gateway" {
+  ami                         = var.ami_id
+  instance_type               = var.gateway_instance_type
+  subnet_id                   = aws_subnet.public.id
+  associate_public_ip_address = true
+  vpc_security_group_ids      = [aws_security_group.gateway.id]
+  key_name                    = var.ssh_public_key == null ? null : aws_key_pair.admin[0].key_name
+  iam_instance_profile        = aws_iam_instance_profile.gateway.name
+  user_data_base64 = base64gzip(join("\n", concat([
+    "#!/bin/bash", "set -euo pipefail", "umask 077", "mkdir -p /opt/straylight", "cd /opt/straylight"
+    ], [for name, content in local.gateway_files :
+    "base64 -d > '${name}' <<'STRAYLIGHT_FILE'\n${base64encode(content)}\nSTRAYLIGHT_FILE"
+  ], ["bash install.sh"])))
+  user_data_replace_on_change = true
+
+  metadata_options {
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  root_block_device {
+    encrypted             = true
+    volume_type           = "gp3"
+    volume_size           = 20
+    delete_on_termination = false
+  }
+
+  tags = { Name = "${var.name}-gateway" }
+
+  # User data is bootstrap only. Apply later config changes using the runbook;
+  # adding/replacing an app must not replace or reboot the shared gateway.
+  lifecycle {
+    ignore_changes = [user_data_base64]
+  }
+
+  depends_on = [
+    aws_route_table_association.public,
+    aws_vpc_security_group_egress_rule.web,
+    aws_iam_role_policy.dns,
+    aws_iam_role_policy.secrets,
+    aws_iam_role_policy_attachment.ssm
+  ]
+}
+
+resource "aws_eip" "gateway" {
+  domain   = "vpc"
+  instance = aws_instance.gateway.id
+}
+
+resource "aws_route53_record" "vpn" {
+  zone_id = var.hosted_zone_id
+  name    = "vpn.${local.domain}"
+  type    = "A"
+  ttl     = 300
+  records = [aws_eip.gateway.public_ip]
+}
+
+resource "aws_route53_record" "applications" {
+  zone_id = var.hosted_zone_id
+  name    = "*.apps.${local.domain}"
+  type    = "A"
+  ttl     = 300
+  records = ["10.8.0.1"]
+}

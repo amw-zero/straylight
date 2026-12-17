@@ -1,0 +1,53 @@
+{
+    email ${acme_email}
+    acme_ca ${acme_directory}
+    auto_https disable_redirects
+    admin 127.0.0.1:2019
+    servers {
+        protocols h1 h2
+        strict_sni_host
+    }
+}
+
+(authenticated) {
+    route {
+        request_header -Remote-*
+        request_header -X-Forwarded-*
+        request_header -Forwarded
+        request_header -X-Real-IP
+        forward_auth 127.0.0.1:9091 {
+            uri /api/authz/forward-auth
+            copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+        }
+        reverse_proxy {args[0]}
+    }
+}
+
+*.apps.${domain} {
+    bind 10.8.0.1
+    tls {
+        dns route53 {
+            hosted_zone_id ${hosted_zone_id}
+        }
+    }
+
+    @auth host auth.apps.${domain}
+    handle @auth {
+        request_header -Remote-*
+        request_header -X-Forwarded-*
+        request_header -Forwarded
+        request_header -X-Real-IP
+        reverse_proxy 127.0.0.1:9091
+    }
+%{ for name, upstream in applications ~}
+
+    @${name} host ${name}.apps.${domain}
+    handle @${name} {
+        import authenticated ${upstream}
+    }
+%{ endfor ~}
+
+    handle {
+        abort
+    }
+}

@@ -1,0 +1,34 @@
+# Straylight
+
+A private application gateway for personal web applications on AWS. Access requires a trusted device certificate and a separate user login with MFA.
+
+```text
+Device → OpenVPN → Caddy → private application EC2 instances
+                     ↕
+                  Authelia
+```
+
+Only the VPN port is public. Caddy serves HTTPS over the VPN, checks every application request with Authelia, and routes it to a private backend. Applications need no authentication integration. Wildcard DNS and Let's Encrypt certificates cover the application namespace.
+
+Terraform creates one VPC, public/private subnets in one availability zone, a gateway with an Elastic IP, and independently managed application instances. Native systemd services avoid container networking and let Caddy use the EC2 role directly. Storage is encrypted; private applications have no internet route. There is no high availability.
+
+Defaults target one owner: a `t3.micro` gateway and one `t3.nano` demo application, roughly $18–19/month before domain and usage charges. Each application's size is configurable.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and [OPERATIONS.md](OPERATIONS.md) for setup, recovery, and acceptance checks.
+
+Install Python 3, Terraform, and AWS CLI. Supply an existing public Route 53 zone and a Debian 13 amd64 AMI. Use a short-lived AWS login:
+
+```sh
+cp terraform/terraform.tfvars.example terraform/terraform.tfvars
+# Edit the file, then sign in with your AWS profile and MFA.
+aws login --profile straylight
+export AWS_PROFILE=straylight
+./deploy --plan
+./deploy
+```
+
+The script shows a plan, asks before applying, and installs public configuration through SSM. The gateway retrieves credentials directly from AWS Secrets Manager using its EC2 role, and loads them into protected runtime files. Deployment needs no SSH key, local secret directory, or Session Manager plugin. Secret values stay out of Terraform state and deployment commands.
+
+First deployment creates an empty secret; initialize it once in a trusted environment such as AWS CloudShell using [OPERATIONS.md](OPERATIONS.md), then rerun `./deploy`. Device import and MFA enrollment are manual. Hybrid post-quantum key exchange is enforced; actual device compatibility must pass the acceptance checks before use. No infrastructure has been deployed or device compatibility verified.
+
+You can also run deployment from AWS CloudShell with Terraform installed there, leaving only the browser and AWS sign-in on your laptop. Keep a secure backup of Terraform state.

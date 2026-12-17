@@ -1,0 +1,92 @@
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_route53_zone" {
+    defaults = {
+      name         = "example.net."
+      arn          = "arn:aws:route53:::hostedzone/ZTEST"
+      private_zone = false
+    }
+  }
+  mock_data "aws_availability_zones" {
+    defaults = { names = ["us-east-1a"] }
+  }
+}
+
+variables {
+  hosted_zone_id = "ZTEST"
+  ami_id         = "ami-test"
+  acme_email     = "owner@example.net"
+}
+
+run "private_network" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for rule in aws_security_group.gateway.ingress :
+      rule.protocol == "udp" && rule.from_port == 1194 && rule.to_port == 1194 && length(rule.cidr_blocks) == 1 && contains(rule.cidr_blocks, "0.0.0.0/0")
+    ]) && length(aws_security_group.gateway.ingress) == 1
+    error_message = "Only OpenVPN may have public ingress."
+  }
+
+  assert {
+    condition = (
+      length(aws_route_table.private.route) == 0 &&
+      !aws_instance.application["demo"].associate_public_ip_address &&
+      aws_instance.gateway.metadata_options[0].http_tokens == "required" &&
+      aws_instance.application["demo"].root_block_device[0].encrypted &&
+      aws_instance.gateway.root_block_device[0].encrypted
+    )
+    error_message = "Private routing, IMDSv2, and encrypted volumes are required."
+  }
+
+  assert {
+    condition = (
+      length(aws_key_pair.admin) == 0 &&
+      length(aws_vpc_security_group_egress_rule.backend_ssh) == 0 &&
+      aws_secretsmanager_secret.gateway.recovery_window_in_days == 30 &&
+      contains(keys(output.gateway_configuration), "settings.json") &&
+      !contains(keys(output.gateway_configuration), "install.sh")
+    )
+    error_message = "Deployment must need no SSH key, retain recoverable secrets, and export public configuration only."
+  }
+
+  assert {
+    condition = alltrue([
+      for rule in aws_security_group.application["demo"].ingress :
+      try(length(rule.cidr_blocks), 0) == 0 && try(length(rule.ipv6_cidr_blocks), 0) == 0 &&
+      length(rule.security_groups) == 1 && contains([22, 3000], rule.from_port)
+    ]) && length(aws_security_group.application["demo"].egress) == 0
+    error_message = "Backends may accept only gateway traffic and have no general egress."
+  }
+}
+
+run "second_application" {
+  command = plan
+  variables {
+    applications = {
+      demo  = {}
+      notes = { port = 8080, instance_type = "t3.small" }
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_instance.application) == 2 &&
+      aws_vpc_security_group_egress_rule.backend_http["notes"].to_port == 8080 &&
+      aws_instance.application["notes"].instance_type == "t3.small" &&
+      length(aws_route53_record.applications.records) == 1 && contains(aws_route53_record.applications.records, "10.8.0.1")
+    )
+    error_message = "Adding an app must preserve private addressing and its independent settings."
+  }
+}
+
+run "reject_vpn_overlap" {
+  command = plan
+  variables {
+    vpc_cidr = "10.8.0.0/16"
+  }
+  expect_failures = [aws_vpc.main]
+}

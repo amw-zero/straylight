@@ -1,0 +1,21 @@
+#!/usr/sbin/nft -f
+flush ruleset
+table inet gateway {
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iifname "lo" accept
+        ct state invalid drop
+        # Check the VPN interface before accepting established traffic.
+        iifname "tun0" ip daddr 10.8.0.1 tcp dport { 22, 443 } accept
+        iifname "tun0" drop
+        ct state established,related accept
+        udp dport 68 accept
+        udp dport 1194 accept
+    }
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+    }
+    chain output {
+        type filter hook output priority 0; policy accept;
+    }
+}
