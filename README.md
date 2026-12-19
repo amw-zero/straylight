@@ -16,7 +16,7 @@ Defaults target one owner: a `t3.micro` gateway and one `t3.nano` demo applicati
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and [OPERATIONS.md](OPERATIONS.md) for setup, recovery, and acceptance checks.
 
-Install Python 3, Terraform, and AWS CLI. Supply an existing public Route 53 zone and a Debian 13 amd64 AMI. Use a short-lived AWS login:
+Install Python 3, Terraform 1.10 or later, and AWS CLI. Supply an existing public Route 53 zone and a Debian 13 amd64 AMI. Create the [Terraform state bucket](OPERATIONS.md#bootstrap-terraform-state) once, then use a short-lived AWS login to deploy.
 
 ```sh
 cp terraform/terraform.tfvars.example terraform/terraform.tfvars
@@ -31,4 +31,4 @@ The script shows a plan, asks before applying, and installs public configuration
 
 First deployment creates an empty secret; initialize it once in a trusted environment such as AWS CloudShell using [OPERATIONS.md](OPERATIONS.md), then rerun `./deploy`. Device import and MFA enrollment are manual. Hybrid post-quantum key exchange is enforced; actual device compatibility must pass the acceptance checks before use. No infrastructure has been deployed or device compatibility verified.
 
-You can also run deployment from AWS CloudShell with Terraform installed there, leaving only the browser and AWS sign-in on your laptop. Keep a secure backup of Terraform state.
+You can also run deployment from AWS CloudShell with Terraform installed there, leaving only the browser and AWS sign-in on your laptop. Keep a secure backup of the bootstrap stack's local state.

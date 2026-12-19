@@ -84,7 +84,7 @@ def main():
     os.umask(0o077)
     os.environ["AWS_PAGER"] = ""
     os.environ["AWS_CLI_AUTO_PROMPT"] = "off"
-    terraform("init", "-input=false")
+    terraform("init", "-input=false", "-backend-config=backend.s3.tfbackend")
     terraform("validate")
     with tempfile.TemporaryDirectory(prefix="straylight-deploy-") as directory:
         plan = Path(directory) / "gateway.tfplan"

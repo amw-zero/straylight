@@ -2,6 +2,31 @@
 
 This is an initial single-owner deployment. The gateway runs native OpenVPN, Caddy, and Authelia under systemd. Caddy uses IMDSv2 instance-role credentials for DNS-01. The same instance role can read exactly one Secrets Manager secret; application instances have no IAM role. SSM handles deployment and emergency administration. VPN addressing is fixed at `10.8.0.0/24`.
 
+## Bootstrap Terraform state
+
+Run this once from the repository root with Terraform 1.10 or later and an AWS profile authorized to create and configure the S3 bucket.
+
+```sh
+aws login --profile straylight
+export AWS_PROFILE=straylight
+terraform -chdir=terraform/bootstrap init
+terraform -chdir=terraform/bootstrap apply
+terraform -chdir=terraform/bootstrap output -raw backend_config > terraform/backend.s3.tfbackend
+```
+
+Review the bootstrap plan at the apply prompt. The bucket gets a generated name and defaults to `us-east-1`. To choose another region, set `aws_region` in `terraform/bootstrap/terraform.tfvars` before applying. The stack blocks all public access, enables versioning and server-side encryption, and protects the bucket against Terraform destroy. Back up `terraform/bootstrap/terraform.tfstate` securely outside Git. It manages the bucket and stays local.
+
+Save or copy `terraform/backend.s3.tfbackend` to each checkout used for deployment. It contains the bucket name and region and is ignored by Git. `./deploy` loads it during `terraform init`. Terraform stores Straylight's state at `straylight/terraform.tfstate` and uses `straylight/terraform.tfstate.tflock` for locking. AWS recommends waiting 15 minutes after versioning is first enabled before writing objects. [S3 versioning guidance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/manage-versioning-examples.html)
+
+For the default Terraform workspace, the deploy identity needs `s3:ListBucket` on the bucket, `s3:GetObject` and `s3:PutObject` on the state and lock objects, and `s3:DeleteObject` on the lock object. [Terraform S3 backend permissions](https://developer.hashicorp.com/terraform/language/backend/s3#s3-bucket-permissions)
+
+If Straylight already has local state, back it up securely and run the following from the checkout that holds it. Confirm the migration prompt before using `./deploy`. [Terraform backend initialization](https://developer.hashicorp.com/terraform/cli/commands/init#backend-initialization)
+
+```sh
+terraform -chdir=terraform init -migrate-state -backend-config=backend.s3.tfbackend
+terraform -chdir=terraform state list
+```
+
 ## Prepare and provision
 
 Choose an AWS account/region, check that both CIDRs avoid your networks, and use a delegated public Route 53 hosted zone. Terraform does not buy a domain. Select and verify a Debian 13 **amd64** AMI from a trusted publisher in that region; it must include cloud-init, Python 3, and the `admin` user. Pin its ID in `terraform.tfvars`. Custom app AMIs must have their runtime and packages installed before launch.
@@ -10,7 +35,7 @@ The default deployment creates two EC2 instances (`t3.micro` gateway with 1 GiB 
 
 At 730 hours/month in `us-east-1`, the base estimate is about **$18.20/month**: $7.59 gateway compute, $3.80 demo compute, $2.24 storage, $3.65 public IPv4, $0.50 for an existing standard hosted zone, and $0.40 for one secret. Domain registration, API/DNS queries, traffic, CPU-credit overages, and backups are additional. See [EC2 pricing](https://aws.amazon.com/ec2/instance-types/t3/), [EBS pricing](https://aws.amazon.com/ebs/pricing/), [IPv4 pricing](https://aws.amazon.com/vpc/pricing/), [DNS pricing](https://aws.amazon.com/route53/pricing/), and [secret pricing](https://aws.amazon.com/secrets-manager/pricing/).
 
-Deployment requires Python 3, Terraform, and AWS CLI. Use a named profile with temporary credentials and MFA. For a personal account, current AWS CLI supports browser sign-in with `aws login`; an existing IAM Identity Center profile can use `aws sso login` instead. Use a dedicated administrative identity rather than routine root-user access. Both Terraform and AWS CLI honor `AWS_PROFILE`.
+Deployment requires Python 3, Terraform 1.10 or later, and AWS CLI. Use a named profile with temporary credentials and MFA. For a personal account, current AWS CLI supports browser sign-in with `aws login`; an existing IAM Identity Center profile can use `aws sso login` instead. Use a dedicated administrative identity rather than routine root-user access. Both Terraform and AWS CLI honor `AWS_PROFILE`.
 
 ```sh
 cp terraform/terraform.tfvars.example terraform/terraform.tfvars
@@ -25,7 +50,7 @@ export AWS_PROFILE=straylight
 
 The deploy identity needs Terraform provisioning permissions, Secrets Manager `ListSecretVersionIds` metadata access, and SSM `DescribeInstanceInformation`, `SendCommand`, and `GetCommandInvocation` on this gateway and the `AWS-RunShellScript` document. Restrict `iam:PassRole` to the gateway role. It does not need to read secret values for routine deployment. The separate initialization identity needs `ListSecretVersionIds` and `PutSecretValue` on this one secret. The gateway role has only `GetSecretValue` for that secret and cannot create/change secret versions. No static AWS access keys are installed. Device profile import, WebAuthn enrollment, and real-device acceptance checks remain manual.
 
-Keep Terraform state private, encrypted, and backed up outside Git; the default backend is local. Terraform manages the secret's metadata and policy, never a `secret_version` or decrypted secret data source. Saved plans are temporary and contain public configuration, not secret values. AWS login still creates a temporary authenticated session on the machine where it runs. To avoid installing deploy tools or retaining an AWS CLI session on your laptop, run this repository in AWS CloudShell with Terraform installed there. Back up its Terraform state securely; CloudShell storage is not a substitute for a state backup. Application instances have no public IP, IPv6 allocation, default internet route, or general egress.
+Terraform manages the secret's metadata and policy, never a `secret_version` or decrypted secret data source. Saved plans are temporary and contain public configuration, not secret values. AWS login creates a temporary authenticated session on the machine where it runs. You can also deploy from AWS CloudShell with Terraform installed there. Application instances have no public IP, IPv6 allocation, default internet route, or general egress.
 
 Gateway bootstrap installs Debian security updates for its dependencies, builds OpenVPN **2.7.10** against Debian's OpenSSL **3.5+**, builds Caddy **2.11.9** with Route 53 module **1.6.3** using xcaddy **0.4.7**, and installs Authelia **4.39.28** and SSM Agent **3.3.6133.0**. Release archives are checksum checked; Go modules use Go's checksum database. Builds run with limited concurrency and 2 GiB of temporary swap on the encrypted root volume, removed when bootstrap exits; the services normally run without swap. Allow tens of minutes for initial builds on the small gateway. These are deliberate version pins; review advisories before deployment or upgrades. The Debian package repository remains the source of maintained OS security patches.
 
@@ -116,7 +141,7 @@ Rollback a bad route change by restoring the previous Caddyfile and reloading. R
 
 ## Acceptance evidence
 
-`python3 -m unittest discover -s tests` checks the deployment workflow using fake CLIs, secret redaction/permissions, initialization safeguards, and failure handling. `terraform -chdir=terraform test` uses a mocked AWS provider and creates no resources. It checks network constraints, encrypted storage, a second app, CIDR overlap rejection, and deployment without SSH keys. Local syntax checks do not establish AWS or device behavior. Every live acceptance ID in [ARCHITECTURE.md](ARCHITECTURE.md) is currently **PENDING**:
+`python3 -m unittest discover -s tests` checks the deployment workflow using fake CLIs, secret redaction/permissions, initialization safeguards, and failure handling. To run the mocked Terraform tests in a fresh checkout, run `terraform -chdir=terraform init -backend=false` followed by `terraform -chdir=terraform test`. The tests check network constraints, encrypted storage, a second app, CIDR overlap rejection, and deployment without SSH keys. Local syntax checks do not establish AWS or device behavior. Every live acceptance ID in [ARCHITECTURE.md](ARCHITECTURE.md) is currently **PENDING**:
 
 | IDs | Required evidence after approved provisioning |
 | --- | --- |

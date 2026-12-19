@@ -75,7 +75,12 @@ class DeployTests(unittest.TestCase):
     def test_plan_never_applies_or_connects(self):
         result = self.deploy("--plan")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(all(call["tool"] == "terraform" and "apply" not in call["args"] for call in self.commands()))
+        calls = self.commands()
+        self.assertEqual(calls[0], {
+            "tool": "terraform",
+            "args": [f"-chdir={ROOT / 'terraform'}", "init", "-input=false", "-backend-config=backend.s3.tfbackend"],
+        })
+        self.assertTrue(all(call["tool"] == "terraform" and "apply" not in call["args"] for call in calls))
 
     def test_declined_plan_never_applies_or_connects(self):
         result = self.deploy(answer="no\n")
