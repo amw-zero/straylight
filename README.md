@@ -16,7 +16,15 @@ Defaults target one owner: a `t3.micro` gateway and one `t3.nano` demo applicati
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and [OPERATIONS.md](OPERATIONS.md) for setup, recovery, and acceptance checks.
 
-Install Python 3, Terraform 1.10 or later, and AWS CLI. Supply an existing public Route 53 zone and a Debian 13 amd64 AMI. Create the [Terraform state bucket](OPERATIONS.md#bootstrap-terraform-state) once, then use a short-lived AWS login to deploy.
+On x86-64 Linux with Nix installed, enter the deployment shell from the repository root:
+
+```sh
+nix --extra-experimental-features 'nix-command flakes' develop
+```
+
+The shell supplies Python 3, Terraform, and AWS CLI v2. Nix requires `flake.nix` to be tracked in Git. On first use, review and commit the generated `flake.lock` to pin the toolchain for other checkouts. You can also install Python 3, Terraform 1.10 or later, and AWS CLI 2.32 or later separately.
+
+Supply an existing public Route 53 zone and a Debian 13 amd64 AMI. Create the [Terraform state bucket](OPERATIONS.md#bootstrap-terraform-state) once, then use a short-lived AWS login to deploy.
 
 ```sh
 cp terraform/terraform.tfvars.example terraform/terraform.tfvars
