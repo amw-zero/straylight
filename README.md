@@ -22,7 +22,7 @@ On x86-64 Linux with Nix installed, enter the deployment shell from the reposito
 ./startdev
 ```
 
-The shell supplies Python 3, AWS CLI v2, and GitHub CLI (`gh`) from the nixpkgs revision pinned in `flake.lock`. It installs the prebuilt Terraform release pinned by version and checksum in `flake.nix`. `startdev` loads the two flake files from a temporary directory so Nix can use them without opening the SHA-256 Git checkout. You can also install Python 3, Terraform 1.15 or later, and AWS CLI 2.32 or later separately for browser sign-in.
+The shell supplies Python 3, AWS CLI v2, the Session Manager plugin, and GitHub CLI (`gh`) from the nixpkgs revision pinned in `flake.lock`. It installs the prebuilt Terraform release pinned by version and checksum in `flake.nix`. `startdev` loads the two flake files from a temporary directory so Nix can use them without opening the SHA-256 Git checkout. You can also install Python 3, Terraform 1.15 or later, and AWS CLI 2.32 or later separately for browser sign-in.
 
 Supply a Debian 13 amd64 AMI. [Run bootstrap and configure the scoped operator](OPERATIONS.md#bootstrap-terraform-state), then fill in `terraform/straylight/terraform.tfvars` using the example in that directory. You can [test the gateway through SSM](OPERATIONS.md#test-the-gateway-before-dns) before setting up a public Route 53 hosted zone.
 

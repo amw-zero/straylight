@@ -27,6 +27,7 @@
           pkgs.awscli2
           pkgs.gh
           pkgs.python3
+          pkgs.ssm-session-manager-plugin
           terraform
         ];
       };

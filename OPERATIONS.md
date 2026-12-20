@@ -106,7 +106,11 @@ To apply that replacement after review, run the same command without `--plan`. R
 
 Leave `hosted_zone_id` and `acme_email` unset in `terraform/straylight/terraform.tfvars`. Run `./deploy` with `AWS_PROFILE=straylight-operator`. It provisions the gateway and private applications, then checks via SSM that cloud-init completed. VPN ingress stays closed and the VPN, proxy, and authentication services wait for site configuration. The gateway uses outbound internet access for package downloads and SSM. [SSM network requirements](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html)
 
-Use the instance ID printed by `./deploy` to start a Session Manager shell in the AWS console as admin. To test gateway-to-app connectivity, get the demo application's private IP from Terraform and request its HTTP service from that session. [AWS Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)
+Use the instance ID printed by `./deploy` to start a Session Manager shell as admin, either in the AWS console or from `./startdev`. To test gateway-to-app connectivity, get the demo application's private IP from Terraform and request its HTTP service from that session. [AWS Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)
+
+```sh
+aws ssm start-session --profile admin --region us-east-1 --target i-GATEWAY
+```
 
 ```sh
 AWS_PROFILE=straylight-operator terraform -chdir=terraform/straylight output -json applications
@@ -122,7 +126,7 @@ curl --fail --show-error http://DEMO_PRIVATE_IP:3000/
 2. Set `deployment_hosted_zone_id` in `terraform/bootstrap/terraform.tfvars` and reapply bootstrap as `admin` to grant access to that zone.
 3. Set the same ID as `hosted_zone_id` and set `acme_email` in `terraform/straylight/terraform.tfvars`. Run `./deploy --plan` as `straylight-operator`. The plan should add DNS records, the gateway's DNS permissions, and VPN ingress while keeping the existing gateway. Apply with `./deploy`, initialize the gateway secret when prompted, then rerun `./deploy` to start the services.
 
-For emergency access, use the AWS console's browser-based Session Manager terminal. A local CLI session also works if you install the Session Manager plugin.
+For emergency access, open a Session Manager shell from the AWS console or from `./startdev`, which supplies the Session Manager plugin.
 
 ```sh
 aws ssm start-session --profile admin --target i-GATEWAY
