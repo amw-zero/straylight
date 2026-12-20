@@ -91,3 +91,4 @@ for service in straylight-openvpn straylight-caddy straylight-authelia; do
 done
 curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 \
   --max-time 5 http://127.0.0.1:9091/api/health >/dev/null
+systemctl enable straylight-secrets straylight-openvpn straylight-caddy straylight-authelia

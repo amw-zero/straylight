@@ -1,11 +1,17 @@
+variable "create_deployment_user" {
+  description = "Create the scoped Straylight IAM user and gateway permissions boundary before a public hosted zone is available."
+  type        = bool
+  default     = false
+}
+
 variable "deployment_hosted_zone_id" {
-  description = "Existing public hosted zone ID. Set to create the scoped Straylight IAM user and gateway permissions boundary."
+  description = "Existing public hosted zone ID. Set to grant the scoped user and gateway DNS access."
   type        = string
   default     = null
 }
 
 data "aws_caller_identity" "deployment" {
-  count = var.deployment_hosted_zone_id == null ? 0 : 1
+  count = local.create_deployment_user ? 1 : 0
 }
 
 data "aws_route53_zone" "deployment" {
@@ -22,6 +28,8 @@ data "aws_route53_zone" "deployment" {
 }
 
 locals {
+  create_deployment_user = var.create_deployment_user || var.deployment_hosted_zone_id != null
+
   deployment_account = try(data.aws_caller_identity.deployment[0].account_id, "")
   deployment_zone    = one(data.aws_route53_zone.deployment[*].arn)
   deployment_domain  = try(lower(trimsuffix(data.aws_route53_zone.deployment[0].name, ".")), "")
@@ -49,7 +57,7 @@ locals {
 }
 
 resource "aws_iam_user" "deployment" {
-  count = var.deployment_hosted_zone_id == null ? 0 : 1
+  count = local.create_deployment_user ? 1 : 0
   name  = "straylight-operator"
 }
 
@@ -71,7 +79,7 @@ resource "aws_iam_policy" "gateway_boundary" {
   name  = "StraylightGatewayBoundary"
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([for statement in [
       {
         Effect   = "Allow"
         Action   = ["route53:ListHostedZones", "route53:ListHostedZonesByName"]
@@ -96,6 +104,7 @@ resource "aws_iam_policy" "gateway_boundary" {
         Action   = "route53:GetChange"
         Resource = "arn:aws:route53:::change/*"
       },
+      ] : statement if var.deployment_hosted_zone_id != null], [
       {
         Effect   = "Allow"
         Action   = "secretsmanager:GetSecretValue"
@@ -119,7 +128,7 @@ resource "aws_iam_policy" "gateway_boundary" {
         Resource  = "*"
         Condition = { StringEquals = local.deployment_region }
       },
-    ]
+    ])
   })
 }
 
@@ -128,7 +137,7 @@ resource "aws_iam_policy" "deployment" {
   name  = "StraylightDeployment"
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect   = "Allow"
         Action   = ["s3:GetBucketLocation", "s3:ListBucket"]
@@ -144,27 +153,29 @@ resource "aws_iam_policy" "deployment" {
         Action   = "s3:DeleteObject"
         Resource = "${local.state_object_arn}.tflock"
       },
-      {
-        Effect   = "Allow"
-        Action   = ["route53:GetHostedZone", "route53:ListResourceRecordSets", "route53:ListTagsForResource"]
-        Resource = local.deployment_zone
-      },
-      {
-        Effect   = "Allow"
-        Action   = "route53:ChangeResourceRecordSets"
-        Resource = local.deployment_zone
-        Condition = { "ForAllValues:StringEquals" = {
-          "route53:ChangeResourceRecordSetsNormalizedRecordNames" = [
-            "vpn.${local.deployment_domain}", "\\052.apps.${local.deployment_domain}",
-          ]
-          "route53:ChangeResourceRecordSetsRecordTypes" = "A"
-        } }
-      },
-      {
-        Effect   = "Allow"
-        Action   = "route53:GetChange"
-        Resource = "arn:aws:route53:::change/*"
-      },
+      ], [for statement in [
+        {
+          Effect   = "Allow"
+          Action   = ["route53:GetHostedZone", "route53:ListResourceRecordSets", "route53:ListTagsForResource"]
+          Resource = local.deployment_zone
+        },
+        {
+          Effect   = "Allow"
+          Action   = "route53:ChangeResourceRecordSets"
+          Resource = local.deployment_zone
+          Condition = { "ForAllValues:StringEquals" = {
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames" = [
+              "vpn.${local.deployment_domain}", "\\052.apps.${local.deployment_domain}",
+            ]
+            "route53:ChangeResourceRecordSetsRecordTypes" = "A"
+          } }
+        },
+        {
+          Effect   = "Allow"
+          Action   = "route53:GetChange"
+          Resource = "arn:aws:route53:::change/*"
+        },
+      ] : statement if var.deployment_hosted_zone_id != null], [
       {
         Effect = "Allow"
         Action = [
@@ -261,7 +272,7 @@ resource "aws_iam_policy" "deployment" {
         Action   = ["iam:ListAccountAliases", "iam:ListVirtualMFADevices"]
         Resource = "*"
       },
-    ]
+    ])
   })
 }
 

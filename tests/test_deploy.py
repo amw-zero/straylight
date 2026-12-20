@@ -29,7 +29,8 @@ with open(os.environ["DEPLOY_TEST_LOG"], "a") as log:
     log.write(json.dumps({"tool": tool, "args": args}) + "\n")
 if tool == "terraform" and "output" in args:
     if args[-1] == "deployment":
-        print(json.dumps({"instance_id": "i-0123456789abcdef0", "region": "us-east-1", "vpn_endpoint": "vpn.example.net", "auth_url": "https://auth.apps.example.net", "secret_arn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:straylight/gateway-ABCDEF"}))
+        no_dns = os.environ.get("DEPLOY_TEST_NO_DNS")
+        print(json.dumps({"instance_id": "i-0123456789abcdef0", "region": "us-east-1", "vpn_endpoint": None if no_dns else "vpn.example.net", "auth_url": None if no_dns else "https://auth.apps.example.net", "secret_arn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:straylight/gateway-ABCDEF"}))
     else:
         print(json.dumps({"Caddyfile": "test configuration", "authelia.yml": "test configuration", "settings.json": "{}"}))
 elif tool == "aws":
@@ -86,6 +87,17 @@ class DeployTests(unittest.TestCase):
         result = self.deploy(answer="no\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(all(call["tool"] == "terraform" and "apply" not in call["args"] for call in self.commands()))
+
+    def test_deploy_before_dns_checks_bootstrap_through_ssm(self):
+        self.environment["DEPLOY_TEST_NO_DNS"] = "1"
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("finished bootstrapping and is available through SSM", result.stdout)
+        calls = self.commands()
+        self.assertFalse(any("secretsmanager" in call["args"] or "gateway_configuration" in call["args"] for call in calls))
+        command = next(call for call in calls if "send-command" in call["args"])
+        parameters = json.loads(command["args"][command["args"].index("--parameters") + 1])
+        self.assertEqual(parameters["commands"], [deploy_module.BOOTSTRAP_CHECK])
 
     def test_deploy_transfers_public_configuration_without_reading_secrets(self):
         result = self.deploy()

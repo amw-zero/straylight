@@ -24,7 +24,7 @@ On x86-64 Linux with Nix installed, enter the deployment shell from the reposito
 
 The shell supplies Python 3, AWS CLI v2, and GitHub CLI (`gh`) from the nixpkgs revision pinned in `flake.lock`. It installs the prebuilt Terraform release pinned by version and checksum in `flake.nix`. `startdev` loads the two flake files from a temporary directory so Nix can use them without opening the SHA-256 Git checkout. You can also install Python 3, Terraform 1.10 or later, and AWS CLI 2.32 or later separately.
 
-Supply an existing public Route 53 zone and a Debian 13 amd64 AMI. [Run bootstrap and configure the scoped operator](OPERATIONS.md#bootstrap-terraform-state), then fill in `terraform/straylight/terraform.tfvars` using the example in that directory.
+Supply a Debian 13 amd64 AMI. [Run bootstrap and configure the scoped operator](OPERATIONS.md#bootstrap-terraform-state), then fill in `terraform/straylight/terraform.tfvars` using the example in that directory. You can [test the gateway through SSM](OPERATIONS.md#test-the-gateway-before-dns) before setting up a public Route 53 hosted zone.
 
 ```sh
 aws login --profile straylight-login
@@ -35,6 +35,6 @@ export AWS_PROFILE=straylight
 
 The script shows a plan, asks before applying, and installs public configuration through SSM. The gateway retrieves credentials directly from AWS Secrets Manager using its EC2 role, and loads them into protected runtime files. Deployment needs no SSH key, local secret directory, or Session Manager plugin. Secret values stay out of Terraform state and deployment commands.
 
-First deployment creates an empty secret; initialize it once in a trusted environment such as AWS CloudShell using [OPERATIONS.md](OPERATIONS.md), then rerun `./deploy`. Device import and MFA enrollment are manual. Hybrid post-quantum key exchange is enforced; actual device compatibility must pass the acceptance checks before use. No infrastructure has been deployed or device compatibility verified.
+When you [enable the domain](OPERATIONS.md#enable-the-domain), initialize the gateway secret once in a trusted environment such as AWS CloudShell, then rerun `./deploy`. Device import and MFA enrollment are manual. Hybrid post-quantum key exchange is enforced; actual device compatibility must pass the acceptance checks before use. No infrastructure has been deployed or device compatibility verified.
 
 You can also run deployment from AWS CloudShell with Terraform installed there, leaving only the browser and AWS sign-in on your laptop. Keep a secure backup of the bootstrap stack's local state.

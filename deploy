@@ -16,6 +16,11 @@ import time
 
 
 ROOT = Path(__file__).resolve().parent
+BOOTSTRAP_CHECK = (
+    "set -eu\n"
+    "timeout 3600 cloud-init status --wait\n"
+    "test -f /opt/straylight/bootstrap-complete\n"
+)
 
 
 def run(*args, capture=False):
@@ -36,10 +41,7 @@ def installation_command(configuration):
     if any(Path(name).name != name or name in (".", "..") for name in files):
         raise ValueError("unexpected gateway configuration filename")
     encoded = base64.b64encode(gzip.compress(json.dumps(files).encode())).decode()
-    return (
-        "set -eu\n"
-        "timeout 3600 cloud-init status --wait\n"
-        "test -f /opt/straylight/bootstrap-complete\n"
+    return BOOTSTRAP_CHECK + (
         "python3 - <<'STRAYLIGHT_DEPLOY'\n"
         "import base64, gzip, json, pathlib, subprocess, tempfile\n"
         f"files = json.loads(gzip.decompress(base64.b64decode('{encoded}')))\n"
@@ -105,14 +107,15 @@ def main():
         def aws(*command):
             return run("aws", "--region", region, *command, capture=True)
 
-        print(f"Gateway secret: {deployment['secret_arn']} (initialize once; see OPERATIONS.md)", flush=True)
-        versions = json.loads(aws(
-            "secretsmanager", "list-secret-version-ids", "--secret-id", deployment["secret_arn"], "--output", "json"
-        ))["Versions"]
-        if not versions:
-            print("Infrastructure provisioned; the gateway secret is empty and application services are not configured.")
-            print("Initialize the secret once using tools/initialize-secret.py in a trusted environment, then rerun ./deploy.")
-            return
+        if deployment["vpn_endpoint"]:
+            print(f"Gateway secret: {deployment['secret_arn']} (initialize once; see OPERATIONS.md)", flush=True)
+            versions = json.loads(aws(
+                "secretsmanager", "list-secret-version-ids", "--secret-id", deployment["secret_arn"], "--output", "json"
+            ))["Versions"]
+            if not versions:
+                print("Infrastructure provisioned; the gateway secret is empty and application services are not configured.")
+                print("Initialize the secret once using tools/initialize-secret.py in a trusted environment, then rerun ./deploy.")
+                return
         print("Waiting for the gateway's SSM agent...", flush=True)
         deadline = time.monotonic() + 3600
         while True:
@@ -125,15 +128,22 @@ def main():
             if time.monotonic() >= deadline:
                 raise TimeoutError("SSM did not become ready; inspect EC2/bootstrap before retrying")
             time.sleep(10)
-        configuration = json.loads(terraform("output", "-json", "gateway_configuration", capture=True))
+        remote_command = BOOTSTRAP_CHECK
+        if deployment["vpn_endpoint"]:
+            configuration = json.loads(terraform("output", "-json", "gateway_configuration", capture=True))
+            remote_command = installation_command(configuration)
         command = json.loads(aws(
             "ssm", "send-command", "--instance-ids", instance,
             "--document-name", "AWS-RunShellScript", "--timeout-seconds", "3600", "--parameters",
-            json.dumps({"commands": [installation_command(configuration)], "executionTimeout": ["3600"]}),
+            json.dumps({"commands": [remote_command], "executionTimeout": ["3600"]}),
             "--output", "json"
         ))["Command"]["CommandId"]
         print(f"Waiting for bootstrap/configuration; SSM command {command}...", flush=True)
         wait_for_command(aws, command, instance)
+        if not deployment["vpn_endpoint"]:
+            print(f"Gateway {instance} finished bootstrapping and is available through SSM in {region}.")
+            print("Set up the domain before enabling VPN and HTTPS. See OPERATIONS.md.")
+            return
         print(f"Configured gateway: {deployment['vpn_endpoint']}")
         print(f"Authentication portal: {deployment['auth_url']}")
         print("Complete the device, certificate, and MFA acceptance checks in OPERATIONS.md before use.")

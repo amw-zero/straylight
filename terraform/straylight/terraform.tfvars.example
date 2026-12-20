@@ -1,7 +1,9 @@
-aws_region     = "us-east-1"
-hosted_zone_id = "Z_REPLACE_WITH_EXISTING_PUBLIC_ZONE"
-ami_id         = "ami-REPLACE_WITH_DEBIAN_13_AMD64"
-acme_email     = "owner@example.net"
+aws_region = "us-east-1"
+ami_id     = "ami-REPLACE_WITH_DEBIAN_13_AMD64"
+
+# Set both when ready to enable DNS, VPN, and HTTPS.
+# hosted_zone_id = "Z_REPLACE_WITH_EXISTING_PUBLIC_ZONE"
+# acme_email     = "owner@example.net"
 
 # For the scoped IAM operator, copy this ARN from the bootstrap output.
 # gateway_permissions_boundary_arn = "arn:aws:iam::ACCOUNT_ID:policy/StraylightGatewayBoundary"

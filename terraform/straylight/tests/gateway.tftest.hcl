@@ -77,10 +77,61 @@ run "second_application" {
       length(aws_instance.application) == 2 &&
       aws_vpc_security_group_egress_rule.backend_http["notes"].to_port == 8080 &&
       aws_instance.application["notes"].instance_type == "t3.small" &&
-      length(aws_route53_record.applications.records) == 1 && contains(aws_route53_record.applications.records, "10.8.0.1")
+      length(aws_route53_record.applications[0].records) == 1 && contains(aws_route53_record.applications[0].records, "10.8.0.1")
     )
     error_message = "Adding an app must preserve private addressing and its independent settings."
   }
+}
+
+run "gateway_before_dns" {
+  command = apply
+  variables {
+    hosted_zone_id = null
+    acme_email     = null
+  }
+
+  assert {
+    condition = (
+      length(data.aws_route53_zone.main) == 0 &&
+      length(aws_route53_record.vpn) == 0 &&
+      length(aws_route53_record.applications) == 0 &&
+      length(aws_iam_role_policy.dns) == 0 &&
+      length(aws_security_group.gateway.ingress) == 0 &&
+      output.deployment.vpn_endpoint == null &&
+      output.applications.demo.url == null &&
+      length(output.gateway_configuration) == 0
+    )
+    error_message = "The first deployment should leave DNS, VPN ingress, and site configuration inactive."
+  }
+
+  assert {
+    condition = (
+      aws_iam_role_policy_attachment.ssm.policy_arn == "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" &&
+      aws_instance.gateway.ami == "ami-test" && !aws_instance.application["demo"].associate_public_ip_address
+    )
+    error_message = "Gateway provisioning and private app connectivity must work without DNS."
+  }
+}
+
+run "enable_dns_on_existing_gateway" {
+  command = plan
+
+  assert {
+    condition = (
+      output.gateway_instance_id == run.gateway_before_dns.gateway_instance_id &&
+      aws_route53_record.vpn[0].name == "vpn.example.net" &&
+      aws_route53_record.applications[0].name == "*.apps.example.net"
+    )
+    error_message = "Adding DNS should keep the existing gateway instance."
+  }
+}
+
+run "dns_requires_email" {
+  command = plan
+  variables {
+    acme_email = null
+  }
+  expect_failures = [var.acme_email]
 }
 
 run "reject_vpn_overlap" {

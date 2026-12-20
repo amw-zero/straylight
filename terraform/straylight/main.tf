@@ -1,4 +1,5 @@
 data "aws_route53_zone" "main" {
+  count        = var.hosted_zone_id == null ? 0 : 1
   zone_id      = var.hosted_zone_id
   private_zone = false
 
@@ -11,12 +12,14 @@ data "aws_route53_zone" "main" {
 }
 
 locals {
-  domain           = trimsuffix(data.aws_route53_zone.main.name, ".")
+  domain           = var.hosted_zone_id == null ? null : trimsuffix(data.aws_route53_zone.main[0].name, ".")
   gateway_iam_path = var.gateway_permissions_boundary_arn == null ? "/" : "/straylight/"
-  gateway_files = merge(
-    { for name in ["install.sh", "firewall.nft", "openvpn.conf", "openvpn.service", "caddy.service", "authelia.service", "secrets.py", "secrets.service"] :
-      name => file("${path.module}/../../gateway/${name}")
-    },
+  gateway_bootstrap_files = {
+    for name in ["install.sh", "firewall.nft", "openvpn.conf", "openvpn.service", "caddy.service", "authelia.service", "secrets.py", "secrets.service"] :
+    name => file("${path.module}/../../gateway/${name}")
+  }
+  gateway_files = var.hosted_zone_id == null ? {} : merge(
+    { for name, content in local.gateway_bootstrap_files : name => content if name != "install.sh" },
     {
       "Caddyfile" = templatefile("${path.module}/../../gateway/Caddyfile.tftpl", {
         domain         = local.domain
@@ -84,7 +87,7 @@ resource "aws_instance" "gateway" {
   iam_instance_profile        = aws_iam_instance_profile.gateway.name
   user_data_base64 = base64gzip(join("\n", concat([
     "#!/bin/bash", "set -euo pipefail", "umask 077", "mkdir -p /opt/straylight", "cd /opt/straylight"
-    ], [for name, content in local.gateway_files :
+    ], [for name, content in local.gateway_bootstrap_files :
     "base64 -d > '${name}' <<'STRAYLIGHT_FILE'\n${base64encode(content)}\nSTRAYLIGHT_FILE"
   ], ["bash install.sh"])))
   user_data_replace_on_change = true
@@ -126,6 +129,7 @@ resource "aws_eip" "gateway" {
 }
 
 resource "aws_route53_record" "vpn" {
+  count   = var.hosted_zone_id == null ? 0 : 1
   zone_id = var.hosted_zone_id
   name    = "vpn.${local.domain}"
   type    = "A"
@@ -134,9 +138,20 @@ resource "aws_route53_record" "vpn" {
 }
 
 resource "aws_route53_record" "applications" {
+  count   = var.hosted_zone_id == null ? 0 : 1
   zone_id = var.hosted_zone_id
   name    = "*.apps.${local.domain}"
   type    = "A"
   ttl     = 300
   records = ["10.8.0.1"]
+}
+
+moved {
+  from = aws_route53_record.vpn
+  to   = aws_route53_record.vpn[0]
+}
+
+moved {
+  from = aws_route53_record.applications
+  to   = aws_route53_record.applications[0]
 }

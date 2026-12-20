@@ -62,13 +62,17 @@ resource "aws_security_group" "gateway" {
   description = "Only OpenVPN is public."
   vpc_id      = aws_vpc.main.id
 
-  ingress {
-    protocol    = "udp"
-    from_port   = 1194
-    to_port     = 1194
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
+  ingress = var.hosted_zone_id == null ? [] : [{
+    protocol         = "udp"
+    from_port        = 1194
+    to_port          = 1194
+    cidr_blocks      = ["0.0.0.0/0"]
+    ipv6_cidr_blocks = []
+    prefix_list_ids  = []
+    security_groups  = []
+    self             = false
+    description      = null
+  }]
 }
 
 # Package downloads, ACME, Route 53, and SSM.

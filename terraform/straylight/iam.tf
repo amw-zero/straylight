@@ -16,14 +16,16 @@ resource "aws_iam_role" "gateway" {
 }
 
 data "aws_iam_policy_document" "dns" {
+  count = var.hosted_zone_id == null ? 0 : 1
+
   statement {
     actions   = ["route53:ListResourceRecordSets"]
-    resources = [data.aws_route53_zone.main.arn]
+    resources = [data.aws_route53_zone.main[0].arn]
   }
 
   statement {
     actions   = ["route53:ChangeResourceRecordSets"]
-    resources = [data.aws_route53_zone.main.arn]
+    resources = [data.aws_route53_zone.main[0].arn]
 
     condition {
       test     = "ForAllValues:StringEquals"
@@ -49,8 +51,14 @@ data "aws_iam_policy_document" "dns" {
 }
 
 resource "aws_iam_role_policy" "dns" {
+  count  = length(data.aws_iam_policy_document.dns)
   role   = aws_iam_role.gateway.id
-  policy = data.aws_iam_policy_document.dns.json
+  policy = data.aws_iam_policy_document.dns[count.index].json
+}
+
+moved {
+  from = aws_iam_role_policy.dns
+  to   = aws_iam_role_policy.dns[0]
 }
 
 # Bootstrap and recovery without an inbound administrative port.

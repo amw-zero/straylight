@@ -71,9 +71,6 @@ install -d -m 755 /etc/straylight
 install -d -m 700 -o caddy -g caddy /var/lib/caddy
 install -d -m 700 -o authelia -g authelia /var/lib/authelia
 install -m 600 openvpn.conf /etc/openvpn/server/server.conf
-install -m 640 -o root -g caddy Caddyfile /etc/caddy/Caddyfile
-install -m 640 -o root -g authelia authelia.yml /etc/authelia/configuration.yml
-install -m 644 settings.json /etc/straylight/settings.json
 
 install -m 644 openvpn.service /etc/systemd/system/straylight-openvpn.service
 install -m 644 caddy.service /etc/systemd/system/straylight-caddy.service
@@ -90,6 +87,5 @@ SSH
 sshd -t
 systemctl restart ssh
 systemctl daemon-reload
-systemctl enable straylight-secrets straylight-openvpn straylight-caddy straylight-authelia
 touch /opt/straylight/bootstrap-complete
-# ./deploy loads the gateway secret before starting the application services.
+# ./deploy installs the site configuration and enables services after DNS setup.

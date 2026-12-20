@@ -20,8 +20,9 @@ variable "name" {
 }
 
 variable "hosted_zone_id" {
-  description = "Existing public Route 53 zone for the gateway domain."
+  description = "Existing public Route 53 zone for the gateway domain. Omit to provision and test through SSM before setting up DNS."
   type        = string
+  default     = null
 }
 
 variable "ami_id" {
@@ -36,7 +37,13 @@ variable "ssh_public_key" {
 }
 
 variable "acme_email" {
-  type = string
+  type    = string
+  default = null
+
+  validation {
+    condition     = var.hosted_zone_id == null || try(trimspace(var.acme_email) != "", false)
+    error_message = "Set acme_email when enabling the gateway's public DNS."
+  }
 }
 
 variable "acme_directory" {

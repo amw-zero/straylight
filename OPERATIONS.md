@@ -8,14 +8,15 @@ The bootstrap stack is in `terraform/bootstrap/`. The infrastructure that `./dep
 
 Use your existing `admin` profile for bootstrap and future changes to the bootstrap stack. Bootstrap creates the S3 state bucket, the scoped `straylight-operator` IAM user, and its deployment policies. Once you enable that user's console access and MFA, use the `straylight` profile for Terraform plans and deployments.
 
-From the repository root, enter `./startdev` or use Terraform 1.10 or later and AWS CLI v2.32 or later. Set the existing public Route 53 zone ID in `terraform/bootstrap/terraform.tfvars` to enable creation of the scoped user.
+From the repository root, enter `./startdev` or use Terraform 1.10 or later and AWS CLI v2.32 or later. Set these values in `terraform/bootstrap/terraform.tfvars` to create the bucket and scoped user. If the public Route 53 zone already exists, add its ID as `deployment_hosted_zone_id`.
 
 ```hcl
-aws_region                = "us-east-1"
-deployment_hosted_zone_id = "Z_REPLACE_WITH_EXISTING_PUBLIC_ZONE"
+aws_region             = "us-east-1"
+create_deployment_user = true
+# deployment_hosted_zone_id = "Z_REPLACE_WITH_EXISTING_PUBLIC_ZONE"
 ```
 
-Use the same region and hosted zone in both stacks. Keep the main stack's default `name = "straylight"` with these IAM policies. If the bucket already exists from an earlier bootstrap, run this in the checkout that holds its bootstrap state.
+Use the same region for both stacks and the same hosted zone when you enable DNS. Keep the main stack's default `name = "straylight"` with these IAM policies. If the bucket already exists from an earlier bootstrap, run this in the checkout that holds its bootstrap state.
 
 ```sh
 aws login --profile admin
@@ -69,7 +70,7 @@ The operator can manage the project's EC2 infrastructure and two Route 53 A reco
 
 ## Prepare and provision
 
-Choose an AWS account/region, check that both CIDRs avoid your networks, and use a delegated public Route 53 hosted zone. Terraform does not buy a domain. Select and verify a Debian 13 **amd64** AMI from a trusted publisher in that region; it must include cloud-init, Python 3, and the `admin` user. Pin its ID in `terraform.tfvars`. Custom app AMIs must have their runtime and packages installed before launch.
+Choose an AWS account and region and check that both CIDRs avoid your networks. Select and verify a Debian 13 **amd64** AMI from a trusted publisher in that region. It must include cloud-init, Python 3, and the `admin` user. Pin its ID in `terraform/straylight/terraform.tfvars`. Custom app AMIs must have their runtime and packages installed before launch.
 
 The default deployment creates two EC2 instances (`t3.micro` gateway with 1 GiB RAM and `t3.nano` demo with 512 MiB RAM), 28 GiB of encrypted gp3 root storage, one Elastic IP, two DNS records, networking, a gateway IAM role, and one Secrets Manager secret container. These are starting sizes for one owner and a minimal demo; measure memory and VPN throughput after deployment, and size real applications independently. No SSH key pair is needed by default. Check current regional EC2, public IPv4, EBS, Route 53, Secrets Manager, data-transfer, and CPU-credit prices before applying; retained volumes and any manual snapshots also cost money. Obtain approval for the exact saved plan and cost estimate before any live change, as required by [the architecture](ARCHITECTURE.md).
 
@@ -84,7 +85,7 @@ aws sts get-caller-identity
 ./deploy
 ```
 
-`./deploy` initializes/validates Terraform, shows a saved plan, and asks you to type `deploy` before applying that exact plan. On first deployment it creates an empty secret and stops with initialization instructions; application services are not configured yet. Populate the secret once as described below, then rerun `./deploy`. Later runs wait for SSM/cloud-init, send only public configuration through Run Command, and ask the gateway to read its own secret. No secret values pass through the deploy process. Caddy reloads for route changes; services restart when their configuration or credentials change. VPN restarts disconnect clients. `--plan` stops before applying or configuring the gateway.
+`./deploy` initializes and validates Terraform, shows a saved plan, and asks you to type `deploy` before applying it. With DNS configured, deployment stops with initialization instructions if the secret is empty. Populate the secret once as described below, then rerun `./deploy`. Later runs wait for SSM and cloud-init, send public configuration through Run Command, and ask the gateway to read its own secret. Caddy reloads for route changes. Services restart when their configuration or credentials change, and VPN restarts disconnect clients. `--plan` stops after planning.
 
 The deploy identity needs Terraform provisioning permissions, Secrets Manager `ListSecretVersionIds` metadata access, and SSM `DescribeInstanceInformation`, `SendCommand`, and `GetCommandInvocation` on this gateway and the `AWS-RunShellScript` document. Restrict `iam:PassRole` to the gateway role. It does not need to read secret values for routine deployment. The separate initialization identity needs `ListSecretVersionIds` and `PutSecretValue` on this one secret. The gateway role has only `GetSecretValue` for that secret and cannot create/change secret versions. No static AWS access keys are installed. Device profile import, WebAuthn enrollment, and real-device acceptance checks remain manual.
 
@@ -92,16 +93,41 @@ Terraform manages the secret's metadata and policy, never a `secret_version` or 
 
 Gateway bootstrap installs Debian security updates for its dependencies, builds OpenVPN **2.7.10** against Debian's OpenSSL **3.5+**, builds Caddy **2.11.9** with Route 53 module **1.6.3** using xcaddy **0.4.7**, and installs Authelia **4.39.28** and SSM Agent **3.3.6133.0**. Release archives are checksum checked; Go modules use Go's checksum database. Builds run with limited concurrency and 2 GiB of temporary swap on the encrypted root volume, removed when bootstrap exits; the services normally run without swap. Allow tens of minutes for initial builds on the small gateway. These are deliberate version pins; review advisories before deployment or upgrades. The Debian package repository remains the source of maintained OS security patches.
 
-For emergency access, use the AWS console's browser-based Session Manager terminal with IAM access limited to this instance. A local CLI session also works if you choose to install the Session Manager plugin; it is not needed by `./deploy`:
+### Test the gateway before DNS
+
+Leave `hosted_zone_id` and `acme_email` unset in `terraform/straylight/terraform.tfvars`. Run `./deploy` with `AWS_PROFILE=straylight`. It provisions the gateway and private applications, then checks via SSM that cloud-init completed. VPN ingress stays closed and the VPN, proxy, and authentication services wait for site configuration. The gateway uses outbound internet access for package downloads and SSM. [SSM network requirements](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html)
+
+Use the instance ID printed by `./deploy` to start a Session Manager shell in the AWS console as admin. To test gateway-to-app connectivity, get the demo application's private IP from Terraform and request its HTTP service from that session. [AWS Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)
 
 ```sh
-aws ssm start-session --target i-GATEWAY
+AWS_PROFILE=straylight terraform -chdir=terraform/straylight output -json applications
+```
+
+```sh
+curl --fail --show-error http://DEMO_PRIVATE_IP:3000/
+```
+
+### Enable the domain
+
+1. Create or choose a public Route 53 hosted zone and delegate the domain to its nameservers.
+2. Set `deployment_hosted_zone_id` in `terraform/bootstrap/terraform.tfvars` and reapply bootstrap as `admin` to grant access to that zone.
+3. Set the same ID as `hosted_zone_id` and set `acme_email` in `terraform/straylight/terraform.tfvars`. Run `./deploy --plan` as `straylight`. The plan should add DNS records, the gateway's DNS permissions, and VPN ingress while keeping the existing gateway. Apply with `./deploy`, initialize the gateway secret when prompted, then rerun `./deploy` to start the services.
+
+For emergency access, use the AWS console's browser-based Session Manager terminal. A local CLI session also works if you install the Session Manager plugin.
+
+```sh
+aws ssm start-session --profile admin --target i-GATEWAY
+```
+
+Run these checks inside the gateway session.
+
+```sh
 sudo cloud-init status --wait
 sudo test -f /opt/straylight/bootstrap-complete
 sudo journalctl -u cloud-final --no-pager
 ```
 
-Bootstrap enables the gateway services for reboot but leaves them stopped for first-time setup. `straylight-secrets.service` loads credentials before OpenVPN and Authelia on each boot; startup fails closed if AWS access or the secret is unavailable. A running gateway uses its loaded credentials rather than calling Secrets Manager for each request. Runtime files live under `/run/straylight`, on the OS's volatile runtime filesystem: VPN private keys and the auth environment are `0600`, the user database is `0640 root:authelia`, and the public CRL is readable by the unprivileged OpenVPN worker. The unit keeps this directory available for the lifetime of the services. Caddy certificate storage and the Authelia database remain on encrypted EBS. Never paste secret values into Run Command parameters or shell commands; the retrieval helper suppresses sensitive error details in logs.
+The first successful site configuration enables the gateway services for reboot. `straylight-secrets.service` loads credentials before OpenVPN and Authelia on each boot; startup fails closed if AWS access or the secret is unavailable. A running gateway uses its loaded credentials rather than calling Secrets Manager for each request. Runtime files live under `/run/straylight`, on the OS's volatile runtime filesystem: VPN private keys and the auth environment are `0600`, the user database is `0640 root:authelia`, and the public CRL is readable by the unprivileged OpenVPN worker. The unit keeps this directory available for the lifetime of the services. Caddy certificate storage and the Authelia database remain on encrypted EBS. Never paste secret values into Run Command parameters or shell commands; the retrieval helper suppresses sensitive error details in logs.
 
 ## One-time secret initialization and device certificates
 
@@ -166,6 +192,15 @@ User data is **initial bootstrap only**; Terraform deliberately ignores later ch
 The script installs routes using the current backend IPs and keeps `/etc/caddy/Caddyfile.previous` for rollback. Wildcard DNS/TLS and the common MFA policy need no per-app change. Backends intentionally cannot download packages. Build replacement AMIs on an internet-connected build machine, verify them, and change only the app's `ami_id`; restore persistent data before routing traffic. If direct artifact transfer becomes necessary, explicitly configure the optional `ssh_public_key` and use SSH ProxyJump through the VPN gateway with administrator-held keys and no agent forwarding. Only then are backend SSH rules/key pairs created. SSH is not a deployment prerequisite. Do not add NAT or enable IP forwarding for updates.
 
 Gateway binary upgrades are explicit maintenance: review version pins/checksums and upstream changes, back up persistent state, test a replacement in isolation, and restore state before switching the Elastic IP. `./deploy` applies current gateway configuration and units; changes to the build installer/binary versions require a deliberate rebuild. Use `terraform -chdir=terraform/straylight plan -replace=aws_instance.gateway` for a reviewed rebuild, then reprovision/restore credentials and state. Avoid rerunning the installer against live state without a maintenance window. Recheck the hybrid negotiation and negative paths after any VPN/TLS/client upgrade.
+
+## Testing without public HTTP availability
+
+Rehearse gateway changes on a separate deployment before applying them to the live gateway. This is especially useful for AMI, cloud-init, package, firewall, and backend connectivity changes that could interrupt access.
+
+1. Use a separate AWS test account and checkout. Run bootstrap there to get a separate state bucket and scoped operator. Use test-only AWS profiles and confirm that the caller identity and `terraform/straylight/backend.s3.tfbackend` both point to the test environment before planning. Use test data and credentials.
+2. Check out the candidate revision and follow [Test the gateway before DNS](#test-the-gateway-before-dns). Leave the hosted zone unset. Plan and apply against the test backend, then use SSM to check cloud-init, system logs, and HTTP connectivity from the gateway to the private apps. For installer or binary changes, test on a fresh test gateway because Terraform ignores user-data changes on an existing instance.
+3. For changes to VPN, Caddy, Authelia, or certificate issuance, continue the rehearsal with a dedicated test domain and test credentials over the VPN. The pre-DNS SSM check covers provisioning and private connectivity. The test domain lets you also exercise TLS, MFA, and VPN access without opening public HTTP or HTTPS ingress.
+4. After the rehearsal passes, switch to the production checkout and profile. Review a fresh production plan and check specifically for gateway replacement or service restarts before applying.
 
 ## Backup, restore, and rollback
 
