@@ -6,13 +6,13 @@ This is an initial single-owner deployment. The gateway runs native OpenVPN, Cad
 
 The bootstrap stack is in `terraform/bootstrap/`. The infrastructure that `./deploy` manages is in `terraform/straylight/`.
 
-Use your existing `admin` profile for bootstrap and future changes to the bootstrap stack. Bootstrap creates the S3 state bucket, the scoped `straylight-operator` IAM user, and its deployment policies. Once you enable that user's console access and MFA, use the `straylight` profile for Terraform plans and deployments.
+Use your existing `admin` profile for bootstrap and future changes to the bootstrap stack. Bootstrap creates the S3 state bucket, the scoped `straylight-operator` IAM user, and its deployment policies. Once you enable that user's console access and MFA, use the `straylight-operator` profile for Terraform plans and deployments.
 
-From the repository root, enter `./startdev` or use Terraform 1.10 or later and AWS CLI v2.32 or later. Set these values in `terraform/bootstrap/terraform.tfvars` to create the bucket and scoped user. If the public Route 53 zone already exists, add its ID as `deployment_hosted_zone_id`.
+From the repository root, enter `./startdev` or use Terraform 1.15 or later and AWS CLI v2.32 or later for browser sign-in. Bootstrap defaults to `us-east-1`. Set `aws_region` in `terraform/bootstrap/terraform.tfvars` if you use another region. If the public Route 53 zone already exists, add its ID as `deployment_hosted_zone_id`.
 
 ```hcl
-aws_region             = "us-east-1"
-create_deployment_user = true
+# Optional settings
+# aws_region                = "us-east-1"
 # deployment_hosted_zone_id = "Z_REPLACE_WITH_EXISTING_PUBLIC_ZONE"
 ```
 
@@ -55,13 +55,9 @@ AWS_PROFILE=admin terraform -chdir=terraform/straylight state list
 While signed in as admin, go to **IAM → Users → straylight-operator → Security credentials** and enable console access. Then sign in as the operator and enroll MFA. Run these commands with your deployment region and approve the browser sign-in as `straylight-operator`.
 
 ```sh
-aws configure set region us-east-1 --profile straylight-login
-aws login --profile straylight-login
-aws configure set region us-east-1 --profile straylight
-aws configure set credential_process \
-  'aws configure export-credentials --profile straylight-login --format process' \
-  --profile straylight
-aws sts get-caller-identity --profile straylight
+aws configure set region us-east-1 --profile straylight-operator
+aws login --profile straylight-operator
+aws sts get-caller-identity --profile straylight-operator
 ```
 
 Confirm that the caller is `user/straylight-operator` in the intended account. If `terraform/straylight/terraform.tfvars` is missing, copy it from `terraform/straylight/terraform.tfvars.example`. Set `gateway_permissions_boundary_arn` in that file to the ARN printed by bootstrap. The boundary limits the IAM role Terraform can create and pass to EC2. Reserve the `/straylight/` IAM path and `Project=straylight` EC2 tag for this deployment. To adopt scoped access on an already deployed stack, review and apply the IAM path change as admin before switching identities. Changing the path replaces the gateway IAM role and instance profile.
@@ -76,10 +72,15 @@ The default deployment creates two EC2 instances (`t3.micro` gateway with 1 GiB 
 
 At 730 hours/month in `us-east-1`, the base estimate is about **$18.20/month**: $7.59 gateway compute, $3.80 demo compute, $2.24 storage, $3.65 public IPv4, $0.50 for an existing standard hosted zone, and $0.40 for one secret. Domain registration, API/DNS queries, traffic, CPU-credit overages, and backups are additional. See [EC2 pricing](https://aws.amazon.com/ec2/instance-types/t3/), [EBS pricing](https://aws.amazon.com/ebs/pricing/), [IPv4 pricing](https://aws.amazon.com/vpc/pricing/), [DNS pricing](https://aws.amazon.com/route53/pricing/), and [secret pricing](https://aws.amazon.com/secrets-manager/pricing/).
 
-For routine deployment, use the `straylight` profile for the scoped operator. Both Terraform and AWS CLI honor `AWS_PROFILE`. Renew the browser sign-in when it expires, then verify the caller before deploying.
+For routine deployment, use the `straylight-operator` profile for the scoped operator. Both Terraform and AWS CLI honor `AWS_PROFILE`. Renew the browser sign-in when it expires, then verify the caller before deploying.
+
+Set `gateway_artifact_bucket` in `terraform/straylight/terraform.tfvars` to the bucket named in `backend.s3.tfbackend`. If you already ran bootstrap before Caddy artifact support was added, use the `admin` profile to review and apply the bootstrap IAM changes first. The updated policies let the operator manage Caddy artifacts and let the instance read its own artifact.
+
+Run `./build-gateway` from the repository root before planning on a new checkout and after changing the build flake or lock file under `gateway/nix/`. The build requires Nix on an x86-64 Linux builder and uses a separate lock file from the dev shell. It produces `.build/gateway/bin/caddy`. Terraform uploads the binary to the private bootstrap bucket under a SHA-256-based key during apply.
 
 ```sh
-export AWS_PROFILE=straylight
+./build-gateway
+export AWS_PROFILE=straylight-operator
 aws sts get-caller-identity
 ./deploy --plan
 ./deploy
@@ -89,18 +90,26 @@ aws sts get-caller-identity
 
 The deploy identity needs Terraform provisioning permissions, Secrets Manager `ListSecretVersionIds` metadata access, and SSM `DescribeInstanceInformation`, `SendCommand`, and `GetCommandInvocation` on this gateway and the `AWS-RunShellScript` document. Restrict `iam:PassRole` to the gateway role. It does not need to read secret values for routine deployment. The separate initialization identity needs `ListSecretVersionIds` and `PutSecretValue` on this one secret. The gateway role has only `GetSecretValue` for that secret and cannot create/change secret versions. No static AWS access keys are installed. Device profile import, WebAuthn enrollment, and real-device acceptance checks remain manual.
 
-Terraform manages the secret's metadata and policy, never a `secret_version` or decrypted secret data source. Saved plans are temporary and contain public configuration, not secret values. AWS login creates a temporary authenticated session on the machine where it runs. You can also deploy from AWS CloudShell with Terraform installed there. Application instances have no public IP, IPv6 allocation, default internet route, or general egress.
+Terraform manages the secret's metadata and policy, never a `secret_version` or decrypted secret data source. Saved plans are temporary and contain public configuration, not secret values. AWS login creates a temporary authenticated session on the machine where it runs. Application instances have no public IP, IPv6 allocation, default internet route, or general egress.
 
-Gateway bootstrap installs Debian security updates for its dependencies, builds OpenVPN **2.7.10** against Debian's OpenSSL **3.5+**, builds Caddy **2.11.9** with Route 53 module **1.6.3** using xcaddy **0.4.7**, and installs Authelia **4.39.28** and SSM Agent **3.3.6133.0**. Release archives are checksum checked; Go modules use Go's checksum database. Builds run with limited concurrency and 2 GiB of temporary swap on the encrypted root volume, removed when bootstrap exits; the services normally run without swap. Allow tens of minutes for initial builds on the small gateway. These are deliberate version pins; review advisories before deployment or upgrades. The Debian package repository remains the source of maintained OS security patches.
+Gateway bootstrap downloads Caddy **2.11.9** with Route 53 module **1.6.3** using the instance role. It checks the SHA-256 checksum before installing the binary. It builds OpenVPN **2.7.10** against Debian's OpenSSL **3.5+** and installs Authelia **4.39.28** and SSM Agent **3.3.6133.0** from checksum-verified releases. The OpenVPN build runs with limited concurrency and 2 GiB of temporary swap on the encrypted root volume. The swap is removed when bootstrap exits. Review advisories before deploying or upgrading these pinned versions. The Debian package repository supplies OS security patches.
+
+An existing gateway keeps its original cloud-init configuration. If its first boot failed during the old Caddy compile, review a replacement plan after applying the bootstrap IAM changes and building the binary.
+
+```sh
+TF_CLI_ARGS_plan='-replace=aws_instance.gateway' AWS_PROFILE=straylight-operator ./deploy --plan
+```
+
+To apply that replacement after review, run the same command without `--plan`. Replacement interrupts gateway access. Back up any data you need from the existing instance first.
 
 ### Test the gateway before DNS
 
-Leave `hosted_zone_id` and `acme_email` unset in `terraform/straylight/terraform.tfvars`. Run `./deploy` with `AWS_PROFILE=straylight`. It provisions the gateway and private applications, then checks via SSM that cloud-init completed. VPN ingress stays closed and the VPN, proxy, and authentication services wait for site configuration. The gateway uses outbound internet access for package downloads and SSM. [SSM network requirements](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html)
+Leave `hosted_zone_id` and `acme_email` unset in `terraform/straylight/terraform.tfvars`. Run `./deploy` with `AWS_PROFILE=straylight-operator`. It provisions the gateway and private applications, then checks via SSM that cloud-init completed. VPN ingress stays closed and the VPN, proxy, and authentication services wait for site configuration. The gateway uses outbound internet access for package downloads and SSM. [SSM network requirements](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html)
 
 Use the instance ID printed by `./deploy` to start a Session Manager shell in the AWS console as admin. To test gateway-to-app connectivity, get the demo application's private IP from Terraform and request its HTTP service from that session. [AWS Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)
 
 ```sh
-AWS_PROFILE=straylight terraform -chdir=terraform/straylight output -json applications
+AWS_PROFILE=straylight-operator terraform -chdir=terraform/straylight output -json applications
 ```
 
 ```sh
@@ -111,7 +120,7 @@ curl --fail --show-error http://DEMO_PRIVATE_IP:3000/
 
 1. Create or choose a public Route 53 hosted zone and delegate the domain to its nameservers.
 2. Set `deployment_hosted_zone_id` in `terraform/bootstrap/terraform.tfvars` and reapply bootstrap as `admin` to grant access to that zone.
-3. Set the same ID as `hosted_zone_id` and set `acme_email` in `terraform/straylight/terraform.tfvars`. Run `./deploy --plan` as `straylight`. The plan should add DNS records, the gateway's DNS permissions, and VPN ingress while keeping the existing gateway. Apply with `./deploy`, initialize the gateway secret when prompted, then rerun `./deploy` to start the services.
+3. Set the same ID as `hosted_zone_id` and set `acme_email` in `terraform/straylight/terraform.tfvars`. Run `./deploy --plan` as `straylight-operator`. The plan should add DNS records, the gateway's DNS permissions, and VPN ingress while keeping the existing gateway. Apply with `./deploy`, initialize the gateway secret when prompted, then rerun `./deploy` to start the services.
 
 For emergency access, use the AWS console's browser-based Session Manager terminal. A local CLI session also works if you install the Session Manager plugin.
 

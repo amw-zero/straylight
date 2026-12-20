@@ -1,18 +1,10 @@
-variable "create_deployment_user" {
-  description = "Create the scoped Straylight IAM user and gateway permissions boundary before a public hosted zone is available."
-  type        = bool
-  default     = false
-}
-
 variable "deployment_hosted_zone_id" {
   description = "Existing public hosted zone ID. Set to grant the scoped user and gateway DNS access."
   type        = string
   default     = null
 }
 
-data "aws_caller_identity" "deployment" {
-  count = local.create_deployment_user ? 1 : 0
-}
+data "aws_caller_identity" "deployment" {}
 
 data "aws_route53_zone" "deployment" {
   count        = var.deployment_hosted_zone_id == null ? 0 : 1
@@ -28,22 +20,22 @@ data "aws_route53_zone" "deployment" {
 }
 
 locals {
-  create_deployment_user = var.create_deployment_user || var.deployment_hosted_zone_id != null
-
-  deployment_account = try(data.aws_caller_identity.deployment[0].account_id, "")
+  deployment_account = data.aws_caller_identity.deployment.account_id
   deployment_zone    = one(data.aws_route53_zone.deployment[*].arn)
   deployment_domain  = try(lower(trimsuffix(data.aws_route53_zone.deployment[0].name, ".")), "")
 
-  deployment_iam_arn = "arn:aws:iam::${local.deployment_account}"
-  deployment_ec2_arn = "arn:aws:ec2:${var.aws_region}:${local.deployment_account}"
-  gateway_role_arn   = "${local.deployment_iam_arn}:role/straylight/straylight-gateway-*"
-  gateway_secret_arn = "arn:aws:secretsmanager:${var.aws_region}:${local.deployment_account}:secret:straylight/gateway-??????"
-  ssm_run_document   = "arn:aws:ssm:${var.aws_region}::document/AWS-RunShellScript"
-  ssm_instance_core  = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
-  state_bucket_arn   = aws_s3_bucket.state.arn
-  state_object_arn   = "${local.state_bucket_arn}/straylight/terraform.tfstate"
-  deployment_region  = { "aws:RequestedRegion" = var.aws_region }
-  project_tag        = { "aws:ResourceTag/Project" = "straylight" }
+  deployment_iam_arn    = "arn:aws:iam::${local.deployment_account}"
+  deployment_ec2_arn    = "arn:aws:ec2:${var.aws_region}:${local.deployment_account}"
+  gateway_role_arn      = "${local.deployment_iam_arn}:role/straylight/straylight-gateway-*"
+  gateway_secret_arn    = "arn:aws:secretsmanager:${var.aws_region}:${local.deployment_account}:secret:straylight/gateway-??????"
+  ssm_run_document      = "arn:aws:ssm:${var.aws_region}::document/AWS-RunShellScript"
+  ssm_instance_core     = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+  state_bucket_arn      = aws_s3_bucket.state.arn
+  state_object_arn      = "${local.state_bucket_arn}/straylight/terraform.tfstate"
+  caddy_artifact_prefix = "straylight/artifacts/caddy/"
+  caddy_artifact_arn    = "${local.state_bucket_arn}/${local.caddy_artifact_prefix}*"
+  deployment_region     = { "aws:RequestedRegion" = var.aws_region }
+  project_tag           = { "aws:ResourceTag/Project" = "straylight" }
 
   ec2_resource_creates = [
     "AllocateAddress", "CreateInternetGateway", "CreateRouteTable",
@@ -56,27 +48,23 @@ locals {
   ]
 }
 
-resource "aws_iam_user" "deployment" {
-  count = local.create_deployment_user ? 1 : 0
-  name  = "straylight-operator"
+resource "aws_iam_user" "straylight_operator" {
+  name = "straylight-operator"
 }
 
-resource "aws_iam_user_policy_attachment" "login" {
-  count      = length(aws_iam_user.deployment)
-  user       = aws_iam_user.deployment[count.index].name
+resource "aws_iam_user_policy_attachment" "straylight_operator_browser_signin" {
+  user       = aws_iam_user.straylight_operator.name
   policy_arn = "arn:aws:iam::aws:policy/SignInLocalDevelopmentAccess"
 }
 
-resource "aws_iam_user_policy_attachment" "password" {
-  count      = length(aws_iam_user.deployment)
-  user       = aws_iam_user.deployment[count.index].name
+resource "aws_iam_user_policy_attachment" "straylight_operator_change_password" {
+  user       = aws_iam_user.straylight_operator.name
   policy_arn = "arn:aws:iam::aws:policy/IAMUserChangePassword"
 }
 
 # This policy caps the runtime role even if the deployer adds an inline policy.
-resource "aws_iam_policy" "gateway_boundary" {
-  count = length(aws_iam_user.deployment)
-  name  = "StraylightGatewayBoundary"
+resource "aws_iam_policy" "straylight_gateway_boundary" {
+  name = "straylight-gateway-boundary"
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat([for statement in [
@@ -112,6 +100,11 @@ resource "aws_iam_policy" "gateway_boundary" {
       },
       {
         Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = local.caddy_artifact_arn
+      },
+      {
+        Effect   = "Allow"
         Action   = ["ssm:GetDocument", "ssm:DescribeDocument"]
         Resource = local.ssm_run_document
       },
@@ -132,9 +125,8 @@ resource "aws_iam_policy" "gateway_boundary" {
   })
 }
 
-resource "aws_iam_policy" "deployment" {
-  count = length(aws_iam_user.deployment)
-  name  = "StraylightDeployment"
+resource "aws_iam_policy" "straylight_deployment" {
+  name = "straylight-deployment"
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat([
@@ -152,6 +144,21 @@ resource "aws_iam_policy" "deployment" {
         Effect   = "Allow"
         Action   = "s3:DeleteObject"
         Resource = "${local.state_object_arn}.tflock"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload",
+          "s3:DeleteObject", "s3:DeleteObjectVersion",
+          "s3:GetObjectTagging", "s3:PutObjectTagging", "s3:DeleteObjectTagging",
+        ]
+        Resource = local.caddy_artifact_arn
+      },
+      {
+        Effect    = "Allow"
+        Action    = "s3:ListBucketVersions"
+        Resource  = local.state_bucket_arn
+        Condition = { StringLike = { "s3:prefix" = "${local.caddy_artifact_prefix}*" } }
       },
       ], [for statement in [
         {
@@ -196,7 +203,7 @@ resource "aws_iam_policy" "deployment" {
         Action   = "iam:CreateRole"
         Resource = local.gateway_role_arn
         Condition = { StringEquals = {
-          "iam:PermissionsBoundary" = aws_iam_policy.gateway_boundary[count.index].arn
+          "iam:PermissionsBoundary" = aws_iam_policy.straylight_gateway_boundary.arn
         } }
       },
       {
@@ -213,7 +220,7 @@ resource "aws_iam_policy" "deployment" {
         Action   = "iam:PutRolePolicy"
         Resource = local.gateway_role_arn
         Condition = { StringEquals = {
-          "iam:PermissionsBoundary" = aws_iam_policy.gateway_boundary[count.index].arn
+          "iam:PermissionsBoundary" = aws_iam_policy.straylight_gateway_boundary.arn
         } }
       },
       {
@@ -260,7 +267,7 @@ resource "aws_iam_policy" "deployment" {
       {
         Effect   = "Allow"
         Action   = ["iam:GetUser", "iam:EnableMFADevice", "iam:ListMFADevices", "iam:ResyncMFADevice"]
-        Resource = aws_iam_user.deployment[count.index].arn
+        Resource = aws_iam_user.straylight_operator.arn
       },
       {
         Effect   = "Allow"
@@ -276,9 +283,8 @@ resource "aws_iam_policy" "deployment" {
   })
 }
 
-resource "aws_iam_policy" "deployment_ec2" {
-  count = length(aws_iam_user.deployment)
-  name  = "StraylightDeploymentEc2"
+resource "aws_iam_policy" "straylight_deployment_ec2" {
+  name = "straylight-deployment-ec2"
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -375,6 +381,13 @@ resource "aws_iam_policy" "deployment_ec2" {
         Condition = { StringEquals = local.project_tag }
       },
       {
+        # Tagged egress rules require permission on both the group and the new rule.
+        Effect    = "Allow"
+        Action    = "ec2:AuthorizeSecurityGroupEgress"
+        Resource  = "${local.deployment_ec2_arn}:security-group-rule/*"
+        Condition = { StringEquals = { "aws:RequestTag/Project" = "straylight" } }
+      },
+      {
         Effect    = "Allow"
         Action    = ["ec2:AssociateAddress", "ec2:DisassociateAddress"]
         Resource  = ["${local.deployment_ec2_arn}:elastic-ip/*", "${local.deployment_ec2_arn}:instance/*"]
@@ -390,19 +403,17 @@ resource "aws_iam_policy" "deployment_ec2" {
   })
 }
 
-resource "aws_iam_user_policy_attachment" "deployment" {
-  count      = length(aws_iam_user.deployment)
-  user       = aws_iam_user.deployment[count.index].name
-  policy_arn = aws_iam_policy.deployment[count.index].arn
+resource "aws_iam_user_policy_attachment" "straylight_operator_deployment" {
+  user       = aws_iam_user.straylight_operator.name
+  policy_arn = aws_iam_policy.straylight_deployment.arn
 }
 
-resource "aws_iam_user_policy_attachment" "deployment_ec2" {
-  count      = length(aws_iam_user.deployment)
-  user       = aws_iam_user.deployment[count.index].name
-  policy_arn = aws_iam_policy.deployment_ec2[count.index].arn
+resource "aws_iam_user_policy_attachment" "straylight_operator_deployment_ec2" {
+  user       = aws_iam_user.straylight_operator.name
+  policy_arn = aws_iam_policy.straylight_deployment_ec2.arn
 }
 
 output "gateway_permissions_boundary_arn" {
   description = "Use this as gateway_permissions_boundary_arn in the Straylight Terraform configuration."
-  value       = one(aws_iam_policy.gateway_boundary[*].arn)
+  value       = aws_iam_policy.straylight_gateway_boundary.arn
 }

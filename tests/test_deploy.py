@@ -44,7 +44,7 @@ elif tool == "aws":
         print('{"Command": {"CommandId": "test-command"}}')
     elif "get-command-invocation" in args:
         if os.environ.get("DEPLOY_TEST_FAIL"):
-            print('{"Status": "Failed", "StandardErrorContent": "Invalid gateway configuration"}')
+            print('{"Status": "Failed", "StandardOutputContent": "status: error", "StandardErrorContent": "Invalid gateway configuration"}')
         else:
             print(json.dumps({"Status": "Success", "StandardOutputContent": "Gateway configured remotely\n"}))
 '''
@@ -121,6 +121,7 @@ class DeployTests(unittest.TestCase):
         result = self.deploy()
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("Configured gateway:", result.stdout)
+        self.assertIn("status: error", result.stderr)
         self.assertIn("Invalid gateway configuration", result.stderr)
 
     def test_initial_provisioning_stops_cleanly_before_using_an_empty_secret(self):

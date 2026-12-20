@@ -30,6 +30,22 @@ variable "ami_id" {
   type        = string
 }
 
+variable "gateway_artifact_bucket" {
+  description = "Private bootstrap bucket used to distribute the prebuilt gateway binary."
+  type        = string
+}
+
+variable "gateway_caddy_binary" {
+  description = "Path to the Linux amd64 Caddy binary built by ./build-gateway."
+  type        = string
+  default     = "../../.build/gateway/bin/caddy"
+
+  validation {
+    condition     = fileexists(var.gateway_caddy_binary)
+    error_message = "Run ./build-gateway before planning or applying the Straylight stack."
+  }
+}
+
 variable "ssh_public_key" {
   description = "Optional SSH key for application maintenance through the gateway. Deployment uses SSM without SSH."
   type        = string

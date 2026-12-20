@@ -20,7 +20,7 @@ apt-get -o Acquire::Retries=5 update
 apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
   ca-certificates curl nftables openssh-server openssl python3 python3-boto3 iproute2 \
   build-essential pkg-config libssl-dev liblz4-dev liblzo2-dev \
-  libcap-ng-dev libnl-genl-3-dev golang-go git
+  libcap-ng-dev libnl-genl-3-dev
 
 install -m 600 firewall.nft /etc/nftables.conf
 cat > /etc/sysctl.d/90-straylight.conf <<'SYSCTL'
@@ -50,11 +50,29 @@ tar -xzf openvpn.tar.gz
 )
 openssl list -tls-groups -tls1_3 | grep -F X25519MLKEM768
 
-# Go verifies modules against its checksum database. Pin both Caddy and DNS module.
-export GOMAXPROCS=1 GOMEMLIMIT=350MiB GOFLAGS=-p=1
-GOBIN=/usr/local/bin go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7
-xcaddy build v2.11.9 \
-  --with github.com/caddy-dns/route53@v1.6.3 --output /usr/local/bin/caddy
+# Install the Nix-built binary using the gateway's instance role.
+python3 - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+
+import boto3
+
+artifact = json.loads(Path("caddy-artifact.json").read_text())
+destination = Path("/usr/local/bin/caddy")
+s3 = boto3.client("s3", region_name=artifact["region"])
+with tempfile.TemporaryDirectory(prefix=".caddy-", dir=destination.parent) as directory:
+    binary = Path(directory) / destination.name
+    s3.download_file(artifact["bucket"], artifact["key"], str(binary))
+    with binary.open("rb") as handle:
+        checksum = hashlib.file_digest(handle, "sha256").hexdigest()
+    if checksum != artifact["sha256"]:
+        raise SystemExit("Caddy binary does not match the deployment SHA-256 checksum")
+    binary.chmod(0o755)
+    binary.replace(destination)
+PY
+/usr/local/bin/caddy list-modules | grep -Fx 'dns.providers.route53'
 
 curl -fsSL --retry 5 https://github.com/authelia/authelia/releases/download/v4.39.28/authelia-v4.39.28-linux-amd64.tar.gz -o authelia.tar.gz
 echo 'e8ad9ff965cbf3b93138945e13cb4b7874c999c254772b2bb77952863177699c  authelia.tar.gz' | sha256sum -c -

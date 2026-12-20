@@ -14,12 +14,22 @@ data "aws_route53_zone" "main" {
 locals {
   domain           = var.hosted_zone_id == null ? null : trimsuffix(data.aws_route53_zone.main[0].name, ".")
   gateway_iam_path = var.gateway_permissions_boundary_arn == null ? "/" : "/straylight/"
-  gateway_bootstrap_files = {
-    for name in ["install.sh", "firewall.nft", "openvpn.conf", "openvpn.service", "caddy.service", "authelia.service", "secrets.py", "secrets.service"] :
+  gateway_service_files = {
+    for name in ["firewall.nft", "openvpn.conf", "openvpn.service", "caddy.service", "authelia.service", "secrets.py", "secrets.service"] :
     name => file("${path.module}/../../gateway/${name}")
   }
+  caddy_sha256 = filesha256(var.gateway_caddy_binary)
+  gateway_bootstrap_files = merge(local.gateway_service_files, {
+    "install.sh" = file("${path.module}/../../gateway/install.sh")
+    "caddy-artifact.json" = jsonencode({
+      bucket = aws_s3_object.gateway_caddy.bucket
+      key    = aws_s3_object.gateway_caddy.key
+      region = var.aws_region
+      sha256 = local.caddy_sha256
+    })
+  })
   gateway_files = var.hosted_zone_id == null ? {} : merge(
-    { for name, content in local.gateway_bootstrap_files : name => content if name != "install.sh" },
+    local.gateway_service_files,
     {
       "Caddyfile" = templatefile("${path.module}/../../gateway/Caddyfile.tftpl", {
         domain         = local.domain
@@ -36,6 +46,14 @@ locals {
       })
     }
   )
+}
+
+resource "aws_s3_object" "gateway_caddy" {
+  bucket                 = var.gateway_artifact_bucket
+  key                    = "straylight/artifacts/caddy/${local.caddy_sha256}/caddy"
+  source                 = var.gateway_caddy_binary
+  source_hash            = local.caddy_sha256
+  server_side_encryption = "AES256"
 }
 
 resource "aws_key_pair" "admin" {
@@ -118,6 +136,7 @@ resource "aws_instance" "gateway" {
     aws_route_table_association.public,
     aws_vpc_security_group_egress_rule.web,
     aws_iam_role_policy.dns,
+    aws_iam_role_policy.caddy_artifact,
     aws_iam_role_policy.secrets,
     aws_iam_role_policy_attachment.ssm
   ]

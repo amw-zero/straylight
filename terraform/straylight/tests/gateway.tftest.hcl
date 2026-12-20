@@ -15,9 +15,11 @@ mock_provider "aws" {
 }
 
 variables {
-  hosted_zone_id = "ZTEST"
-  ami_id         = "ami-test"
-  acme_email     = "owner@example.net"
+  hosted_zone_id          = "ZTEST"
+  ami_id                  = "ami-test"
+  acme_email              = "owner@example.net"
+  gateway_artifact_bucket = "straylight-test-artifacts"
+  gateway_caddy_binary    = "../../gateway/caddy.service"
 }
 
 run "private_network" {
@@ -48,9 +50,19 @@ run "private_network" {
       length(aws_vpc_security_group_egress_rule.backend_ssh) == 0 &&
       aws_secretsmanager_secret.gateway.recovery_window_in_days == 30 &&
       contains(keys(output.gateway_configuration), "settings.json") &&
-      !contains(keys(output.gateway_configuration), "install.sh")
+      !contains(keys(output.gateway_configuration), "install.sh") &&
+      !contains(keys(output.gateway_configuration), "caddy-artifact.json")
     )
     error_message = "Deployment must need no SSH key, retain recoverable secrets, and export public configuration only."
+  }
+
+  assert {
+    condition = (
+      aws_s3_object.gateway_caddy.bucket == var.gateway_artifact_bucket &&
+      aws_s3_object.gateway_caddy.key == "straylight/artifacts/caddy/${filesha256(var.gateway_caddy_binary)}/caddy" &&
+      aws_s3_object.gateway_caddy.server_side_encryption == "AES256"
+    )
+    error_message = "Caddy must be deployed as a content-addressed, encrypted artifact."
   }
 
   assert {

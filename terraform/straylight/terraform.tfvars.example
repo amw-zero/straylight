@@ -1,12 +1,15 @@
 aws_region = "us-east-1"
-ami_id     = "ami-REPLACE_WITH_DEBIAN_13_AMD64"
+ami_id = "ami-0ad08ee71da633a8c"
+
+# Copy the bucket name from backend.s3.tfbackend.
+gateway_artifact_bucket = "REPLACE_WITH_BOOTSTRAP_BUCKET"
 
 # Set both when ready to enable DNS, VPN, and HTTPS.
 # hosted_zone_id = "Z_REPLACE_WITH_EXISTING_PUBLIC_ZONE"
 # acme_email     = "owner@example.net"
 
 # For the scoped IAM operator, copy this ARN from the bootstrap output.
-# gateway_permissions_boundary_arn = "arn:aws:iam::ACCOUNT_ID:policy/StraylightGatewayBoundary"
+# gateway_permissions_boundary_arn = "arn:aws:iam::ACCOUNT_ID:policy/straylight-gateway-boundary"
 
 # Optional for backend SSH maintenance; deployment itself needs no SSH key.
 # ssh_public_key = "ssh-ed25519 YOUR_PUBLIC_KEY"

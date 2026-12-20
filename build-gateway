@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+cd -- "$(dirname -- "$0")"
+mkdir -p .build
+nix --extra-experimental-features 'nix-command flakes' build \
+  path:./gateway/nix --no-update-lock-file --out-link .build/gateway "$@"
+.build/gateway/bin/caddy version

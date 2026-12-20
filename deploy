@@ -70,6 +70,8 @@ def wait_for_command(aws, command_id, instance):
                 print(result.get("StandardOutputContent", ""), end="")
                 return
             if result["Status"] not in ("Pending", "InProgress", "Delayed"):
+                if output := result.get("StandardOutputContent"):
+                    print(output.rstrip(), file=sys.stderr)
                 print(result.get("StandardErrorContent", ""), file=sys.stderr)
                 raise RuntimeError(f"Gateway configuration failed ({result['Status']}); SSM command {command_id}")
         time.sleep(10)

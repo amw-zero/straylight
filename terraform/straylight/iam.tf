@@ -67,6 +67,19 @@ resource "aws_iam_role_policy_attachment" "ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+resource "aws_iam_role_policy" "caddy_artifact" {
+  name = "straylight-caddy-artifact"
+  role = aws_iam_role.gateway.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "s3:GetObject"
+      Resource = "arn:aws:s3:::${aws_s3_object.gateway_caddy.bucket}/${aws_s3_object.gateway_caddy.key}"
+    }]
+  })
+}
+
 resource "aws_iam_instance_profile" "gateway" {
   name_prefix = "${var.name}-"
   path        = local.gateway_iam_path
