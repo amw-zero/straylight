@@ -11,20 +11,21 @@ data "aws_route53_zone" "main" {
 }
 
 locals {
-  domain = trimsuffix(data.aws_route53_zone.main.name, ".")
+  domain           = trimsuffix(data.aws_route53_zone.main.name, ".")
+  gateway_iam_path = var.gateway_permissions_boundary_arn == null ? "/" : "/straylight/"
   gateway_files = merge(
     { for name in ["install.sh", "firewall.nft", "openvpn.conf", "openvpn.service", "caddy.service", "authelia.service", "secrets.py", "secrets.service"] :
-      name => file("${path.module}/../gateway/${name}")
+      name => file("${path.module}/../../gateway/${name}")
     },
     {
-      "Caddyfile" = templatefile("${path.module}/../gateway/Caddyfile.tftpl", {
+      "Caddyfile" = templatefile("${path.module}/../../gateway/Caddyfile.tftpl", {
         domain         = local.domain
         hosted_zone_id = var.hosted_zone_id
         acme_email     = var.acme_email
         acme_directory = var.acme_directory
         applications   = { for name, app in var.applications : name => "${aws_instance.application[name].private_ip}:${app.port}" }
       })
-      "authelia.yml" = templatefile("${path.module}/../gateway/authelia.yml.tftpl", { domain = local.domain })
+      "authelia.yml" = templatefile("${path.module}/../../gateway/authelia.yml.tftpl", { domain = local.domain })
       "settings.json" = jsonencode({
         region      = var.aws_region
         secret_arn  = aws_secretsmanager_secret.gateway.arn
@@ -51,7 +52,7 @@ resource "aws_instance" "application" {
   vpc_security_group_ids      = [aws_security_group.application[each.key].id]
   key_name                    = var.ssh_public_key == null ? null : aws_key_pair.admin[0].key_name
   user_data = each.value.user_data != null ? each.value.user_data : (
-    each.value.ami_id == null ? templatefile("${path.module}/../app/demo.sh.tftpl", { port = each.value.port }) : null
+    each.value.ami_id == null ? templatefile("${path.module}/../../app/demo.sh.tftpl", { port = each.value.port }) : null
   )
   user_data_replace_on_change = true
 
@@ -66,6 +67,8 @@ resource "aws_instance" "application" {
     volume_size           = each.value.volume_size
     delete_on_termination = false
   }
+
+  volume_tags = var.gateway_permissions_boundary_arn == null ? null : { Project = var.name }
 
   tags       = { Name = "${var.name}-${each.key}" }
   depends_on = [aws_route_table_association.private]
@@ -97,6 +100,8 @@ resource "aws_instance" "gateway" {
     volume_size           = 20
     delete_on_termination = false
   }
+
+  volume_tags = var.gateway_permissions_boundary_arn == null ? null : { Project = var.name }
 
   tags = { Name = "${var.name}-gateway" }
 

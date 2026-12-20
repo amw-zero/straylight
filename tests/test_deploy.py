@@ -78,7 +78,7 @@ class DeployTests(unittest.TestCase):
         calls = self.commands()
         self.assertEqual(calls[0], {
             "tool": "terraform",
-            "args": [f"-chdir={ROOT / 'terraform'}", "init", "-input=false", "-backend-config=backend.s3.tfbackend"],
+            "args": [f"-chdir={ROOT / 'terraform' / 'straylight'}", "init", "-input=false", "-backend-config=backend.s3.tfbackend"],
         })
         self.assertTrue(all(call["tool"] == "terraform" and "apply" not in call["args"] for call in calls))
 

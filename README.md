@@ -24,12 +24,10 @@ On x86-64 Linux with Nix installed, enter the deployment shell from the reposito
 
 The shell supplies Python 3, AWS CLI v2, and GitHub CLI (`gh`) from the nixpkgs revision pinned in `flake.lock`. It installs the prebuilt Terraform release pinned by version and checksum in `flake.nix`. `startdev` loads the two flake files from a temporary directory so Nix can use them without opening the SHA-256 Git checkout. You can also install Python 3, Terraform 1.10 or later, and AWS CLI 2.32 or later separately.
 
-Supply an existing public Route 53 zone and a Debian 13 amd64 AMI. Create the [Terraform state bucket](OPERATIONS.md#bootstrap-terraform-state) once, then use a short-lived AWS login to deploy.
+Supply an existing public Route 53 zone and a Debian 13 amd64 AMI. [Run bootstrap and configure the scoped operator](OPERATIONS.md#bootstrap-terraform-state), then fill in `terraform/straylight/terraform.tfvars` using the example in that directory.
 
 ```sh
-cp terraform/terraform.tfvars.example terraform/terraform.tfvars
-# Edit the file, then sign in with your AWS profile and MFA.
-aws login --profile straylight
+aws login --profile straylight-login
 export AWS_PROFILE=straylight
 ./deploy --plan
 ./deploy

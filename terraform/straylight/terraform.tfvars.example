@@ -3,6 +3,9 @@ hosted_zone_id = "Z_REPLACE_WITH_EXISTING_PUBLIC_ZONE"
 ami_id         = "ami-REPLACE_WITH_DEBIAN_13_AMD64"
 acme_email     = "owner@example.net"
 
+# For the scoped IAM operator, copy this ARN from the bootstrap output.
+# gateway_permissions_boundary_arn = "arn:aws:iam::ACCOUNT_ID:policy/StraylightGatewayBoundary"
+
 # Optional for backend SSH maintenance; deployment itself needs no SSH key.
 # ssh_public_key = "ssh-ed25519 YOUR_PUBLIC_KEY"
 

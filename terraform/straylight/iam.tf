@@ -9,8 +9,10 @@ data "aws_iam_policy_document" "ec2" {
 }
 
 resource "aws_iam_role" "gateway" {
-  name_prefix        = "${var.name}-gateway-"
-  assume_role_policy = data.aws_iam_policy_document.ec2.json
+  name_prefix          = "${var.name}-gateway-"
+  path                 = local.gateway_iam_path
+  permissions_boundary = var.gateway_permissions_boundary_arn
+  assume_role_policy   = data.aws_iam_policy_document.ec2.json
 }
 
 data "aws_iam_policy_document" "dns" {
@@ -59,6 +61,7 @@ resource "aws_iam_role_policy_attachment" "ssm" {
 
 resource "aws_iam_instance_profile" "gateway" {
   name_prefix = "${var.name}-"
+  path        = local.gateway_iam_path
   role        = aws_iam_role.gateway.name
 }
 

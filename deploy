@@ -26,7 +26,7 @@ def run(*args, capture=False):
 
 
 def terraform(*args, **kwargs):
-    return run("terraform", f"-chdir={ROOT / 'terraform'}", *args, **kwargs)
+    return run("terraform", f"-chdir={ROOT / 'terraform' / 'straylight'}", *args, **kwargs)
 
 
 def installation_command(configuration):

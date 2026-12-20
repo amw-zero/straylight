@@ -3,6 +3,12 @@ variable "aws_region" {
   default = "us-east-1"
 }
 
+variable "gateway_permissions_boundary_arn" {
+  description = "Gateway role permissions boundary from the bootstrap stack when using scoped deployment access."
+  type        = string
+  default     = null
+}
+
 variable "name" {
   type    = string
   default = "straylight"

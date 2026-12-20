@@ -4,28 +4,68 @@ This is an initial single-owner deployment. The gateway runs native OpenVPN, Cad
 
 ## Bootstrap Terraform state
 
-Run this once from the repository root with Terraform 1.10 or later and an AWS profile authorized to create and configure the S3 bucket.
+The bootstrap stack is in `terraform/bootstrap/`. The infrastructure that `./deploy` manages is in `terraform/straylight/`.
 
-```sh
-aws login --profile straylight
-export AWS_PROFILE=straylight
-terraform -chdir=terraform/bootstrap init
-terraform -chdir=terraform/bootstrap apply
-terraform -chdir=terraform/bootstrap output -raw backend_config > terraform/backend.s3.tfbackend
+Use your existing `admin` profile for bootstrap and future changes to the bootstrap stack. Bootstrap creates the S3 state bucket, the scoped `straylight-operator` IAM user, and its deployment policies. Once you enable that user's console access and MFA, use the `straylight` profile for Terraform plans and deployments.
+
+From the repository root, enter `./startdev` or use Terraform 1.10 or later and AWS CLI v2.32 or later. Set the existing public Route 53 zone ID in `terraform/bootstrap/terraform.tfvars` to enable creation of the scoped user.
+
+```hcl
+aws_region                = "us-east-1"
+deployment_hosted_zone_id = "Z_REPLACE_WITH_EXISTING_PUBLIC_ZONE"
 ```
 
-Review the bootstrap plan at the apply prompt. The bucket gets a generated name and defaults to `us-east-1`. To choose another region, set `aws_region` in `terraform/bootstrap/terraform.tfvars` before applying. The stack blocks all public access, enables versioning and server-side encryption, and protects the bucket against Terraform destroy. Back up `terraform/bootstrap/terraform.tfstate` securely outside Git. It manages the bucket and stays local.
-
-Save or copy `terraform/backend.s3.tfbackend` to each checkout used for deployment. It contains the bucket name and region and is ignored by Git. `./deploy` loads it during `terraform init`. Terraform stores Straylight's state at `straylight/terraform.tfstate` and uses `straylight/terraform.tfstate.tflock` for locking. AWS recommends waiting 15 minutes after versioning is first enabled before writing objects. [S3 versioning guidance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/manage-versioning-examples.html)
-
-For the default Terraform workspace, the deploy identity needs `s3:ListBucket` on the bucket, `s3:GetObject` and `s3:PutObject` on the state and lock objects, and `s3:DeleteObject` on the lock object. [Terraform S3 backend permissions](https://developer.hashicorp.com/terraform/language/backend/s3#s3-bucket-permissions)
-
-If Straylight already has local state, back it up securely and run the following from the checkout that holds it. Confirm the migration prompt before using `./deploy`. [Terraform backend initialization](https://developer.hashicorp.com/terraform/cli/commands/init#backend-initialization)
+Use the same region and hosted zone in both stacks. Keep the main stack's default `name = "straylight"` with these IAM policies. If the bucket already exists from an earlier bootstrap, run this in the checkout that holds its bootstrap state.
 
 ```sh
-terraform -chdir=terraform init -migrate-state -backend-config=backend.s3.tfbackend
-terraform -chdir=terraform state list
+aws login --profile admin
+aws sts get-caller-identity --profile admin
 ```
+
+Confirm the AWS account and admin ARN, then initialize the stack and review the plan at the apply prompt.
+
+```sh
+AWS_PROFILE=admin terraform -chdir=terraform/bootstrap init
+AWS_PROFILE=admin terraform -chdir=terraform/bootstrap apply
+```
+
+After the apply succeeds, generate the backend settings and print the gateway permissions boundary ARN.
+
+```sh
+terraform -chdir=terraform/bootstrap output -raw backend_config > terraform/straylight/backend.s3.tfbackend
+terraform -chdir=terraform/bootstrap output -raw gateway_permissions_boundary_arn
+```
+
+The bucket has a generated name, blocks public access, enables versioning and server-side encryption, and is protected against Terraform destroy. Securely back up the local `terraform/bootstrap/terraform.tfstate` outside Git. It tracks the bucket and deployment IAM resources.
+
+Save or copy `terraform/straylight/backend.s3.tfbackend` to each checkout used for deployment. It contains the bucket name and region and is ignored by Git. `./deploy` loads it during `terraform init`. Terraform stores Straylight's state at `straylight/terraform.tfstate` and uses `straylight/terraform.tfstate.tflock` for locking. AWS recommends waiting 15 minutes after versioning is first enabled before writing objects. [S3 versioning guidance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/manage-versioning-examples.html)
+
+For the default Terraform workspace, the deploy identity needs `s3:ListBucket` on the bucket, `s3:GetObject` and `s3:PutObject` on the state and lock objects, and `s3:DeleteObject` on the lock object. The scoped operator receives these permissions on the bootstrap bucket and the two objects. Bucket management stays with the bootstrap administrator. [Terraform S3 backend permissions](https://developer.hashicorp.com/terraform/language/backend/s3#s3-bucket-permissions)
+
+If Straylight already has local infrastructure state, back it up securely and run the following as admin from the checkout that holds it. Confirm the migration prompt before using `./deploy`. [Terraform backend initialization](https://developer.hashicorp.com/terraform/cli/commands/init#backend-initialization)
+
+```sh
+AWS_PROFILE=admin terraform -chdir=terraform/straylight init -migrate-state -backend-config=backend.s3.tfbackend
+AWS_PROFILE=admin terraform -chdir=terraform/straylight state list
+```
+
+## Configure the scoped deployment user
+
+While signed in as admin, go to **IAM → Users → straylight-operator → Security credentials** and enable console access. Then sign in as the operator and enroll MFA. Run these commands with your deployment region and approve the browser sign-in as `straylight-operator`.
+
+```sh
+aws configure set region us-east-1 --profile straylight-login
+aws login --profile straylight-login
+aws configure set region us-east-1 --profile straylight
+aws configure set credential_process \
+  'aws configure export-credentials --profile straylight-login --format process' \
+  --profile straylight
+aws sts get-caller-identity --profile straylight
+```
+
+Confirm that the caller is `user/straylight-operator` in the intended account. If `terraform/straylight/terraform.tfvars` is missing, copy it from `terraform/straylight/terraform.tfvars.example`. Set `gateway_permissions_boundary_arn` in that file to the ARN printed by bootstrap. The boundary limits the IAM role Terraform can create and pass to EC2. Reserve the `/straylight/` IAM path and `Project=straylight` EC2 tag for this deployment. To adopt scoped access on an already deployed stack, review and apply the IAM path change as admin before switching identities. Changing the path replaces the gateway IAM role and instance profile.
+
+The operator can manage the project's EC2 infrastructure and two Route 53 A records, work with the gateway secret's metadata, and run the AWS shell command document on the tagged gateway. EC2 discovery and Elastic IP association calls are regional permissions. Shell access to the gateway means the operator can access its runtime credentials. Keep secret initialization under the separate trusted identity described below.
 
 ## Prepare and provision
 
@@ -35,13 +75,11 @@ The default deployment creates two EC2 instances (`t3.micro` gateway with 1 GiB 
 
 At 730 hours/month in `us-east-1`, the base estimate is about **$18.20/month**: $7.59 gateway compute, $3.80 demo compute, $2.24 storage, $3.65 public IPv4, $0.50 for an existing standard hosted zone, and $0.40 for one secret. Domain registration, API/DNS queries, traffic, CPU-credit overages, and backups are additional. See [EC2 pricing](https://aws.amazon.com/ec2/instance-types/t3/), [EBS pricing](https://aws.amazon.com/ebs/pricing/), [IPv4 pricing](https://aws.amazon.com/vpc/pricing/), [DNS pricing](https://aws.amazon.com/route53/pricing/), and [secret pricing](https://aws.amazon.com/secrets-manager/pricing/).
 
-Deployment requires Python 3, Terraform 1.10 or later, and AWS CLI. Use a named profile with temporary credentials and MFA. For a personal account, current AWS CLI supports browser sign-in with `aws login`; an existing IAM Identity Center profile can use `aws sso login` instead. Use a dedicated administrative identity rather than routine root-user access. Both Terraform and AWS CLI honor `AWS_PROFILE`.
+For routine deployment, use the `straylight` profile for the scoped operator. Both Terraform and AWS CLI honor `AWS_PROFILE`. Renew the browser sign-in when it expires, then verify the caller before deploying.
 
 ```sh
-cp terraform/terraform.tfvars.example terraform/terraform.tfvars
-# Edit the file, then authenticate with AWS and MFA.
-aws login --profile straylight
 export AWS_PROFILE=straylight
+aws sts get-caller-identity
 ./deploy --plan
 ./deploy
 ```
@@ -127,7 +165,7 @@ User data is **initial bootstrap only**; Terraform deliberately ignores later ch
 
 The script installs routes using the current backend IPs and keeps `/etc/caddy/Caddyfile.previous` for rollback. Wildcard DNS/TLS and the common MFA policy need no per-app change. Backends intentionally cannot download packages. Build replacement AMIs on an internet-connected build machine, verify them, and change only the app's `ami_id`; restore persistent data before routing traffic. If direct artifact transfer becomes necessary, explicitly configure the optional `ssh_public_key` and use SSH ProxyJump through the VPN gateway with administrator-held keys and no agent forwarding. Only then are backend SSH rules/key pairs created. SSH is not a deployment prerequisite. Do not add NAT or enable IP forwarding for updates.
 
-Gateway binary upgrades are explicit maintenance: review version pins/checksums and upstream changes, back up persistent state, test a replacement in isolation, and restore state before switching the Elastic IP. `./deploy` applies current gateway configuration and units; changes to the build installer/binary versions require a deliberate rebuild. Use `terraform plan -replace=aws_instance.gateway` for a reviewed rebuild, then reprovision/restore credentials and state. Avoid rerunning the installer against live state without a maintenance window. Recheck the hybrid negotiation and negative paths after any VPN/TLS/client upgrade.
+Gateway binary upgrades are explicit maintenance: review version pins/checksums and upstream changes, back up persistent state, test a replacement in isolation, and restore state before switching the Elastic IP. `./deploy` applies current gateway configuration and units; changes to the build installer/binary versions require a deliberate rebuild. Use `terraform -chdir=terraform/straylight plan -replace=aws_instance.gateway` for a reviewed rebuild, then reprovision/restore credentials and state. Avoid rerunning the installer against live state without a maintenance window. Recheck the hybrid negotiation and negative paths after any VPN/TLS/client upgrade.
 
 ## Backup, restore, and rollback
 
@@ -137,11 +175,11 @@ Snapshot schedules and retention are intentionally pending owner approval. Befor
 
 For recovery, use the console's SSM terminal first. If the agent/OS fails, stop the gateway, attach its retained root volume to a controlled recovery instance in the same availability zone, and repair/copy its disk state. Rebuild using the pinned AMI/configuration, restore persistent directories with correct ownership, retain the same Secrets Manager value, and run `./deploy`. Runtime credentials are fetched again rather than copied from a laptop. Check EIP association and `vpn` DNS. Run the acceptance tests against restored test data before serving real apps. Terraform provisions infrastructure, not automatic data recovery.
 
-Rollback a bad route change by restoring the previous Caddyfile and reloading. Roll back an app with its previous AMI and restored data, then refresh routes. After an unsuccessful initial deployment, review `terraform plan -destroy` before cleanup; an existing hosted zone is never destroyed. Preserve volumes until recovery is proven, then explicitly delete unwanted volumes/snapshots. The gateway is a single point of failure.
+Rollback a bad route change by restoring the previous Caddyfile and reloading. Roll back an app with its previous AMI and restored data, then refresh routes. After an unsuccessful initial deployment, review `terraform -chdir=terraform/straylight plan -destroy` before cleanup; an existing hosted zone is never destroyed. Preserve volumes until recovery is proven, then explicitly delete unwanted volumes/snapshots. The gateway is a single point of failure.
 
 ## Acceptance evidence
 
-`python3 -m unittest discover -s tests` checks the deployment workflow using fake CLIs, secret redaction/permissions, initialization safeguards, and failure handling. To run the mocked Terraform tests in a fresh checkout, run `terraform -chdir=terraform init -backend=false` followed by `terraform -chdir=terraform test`. The tests check network constraints, encrypted storage, a second app, CIDR overlap rejection, and deployment without SSH keys. Local syntax checks do not establish AWS or device behavior. Every live acceptance ID in [ARCHITECTURE.md](ARCHITECTURE.md) is currently **PENDING**:
+`python3 -m unittest discover -s tests` checks the deployment workflow using fake CLIs, secret redaction/permissions, initialization safeguards, and failure handling. To run the mocked Terraform tests in a fresh checkout, run `terraform -chdir=terraform/straylight init -backend=false` followed by `terraform -chdir=terraform/straylight test`. The tests check network constraints, encrypted storage, a second app, CIDR overlap rejection, and deployment without SSH keys. Local syntax checks do not establish AWS or device behavior. Every live acceptance ID in [ARCHITECTURE.md](ARCHITECTURE.md) is currently **PENDING**:
 
 | IDs | Required evidence after approved provisioning |
 | --- | --- |

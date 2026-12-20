@@ -3,6 +3,7 @@
 *.tfstate.*
 *.tfplan
 /terraform/backend.s3.tfbackend
+/terraform/straylight/backend.s3.tfbackend
 *.tfvars
 !*.tfvars.example
 crash.log
