@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+cd -- "$(dirname -- "$0")"
+
+# Keep the path flake independent of this checkout's SHA-256 Git repository.
+flake_dir=$(mktemp -d)
+trap 'rm -f -- "$flake_dir/flake.nix" "$flake_dir/flake.lock"; rmdir -- "$flake_dir"' EXIT
+
+cp -- flake.nix flake.lock "$flake_dir/"
+nix --extra-experimental-features 'nix-command flakes' develop "path:$flake_dir" "$@"

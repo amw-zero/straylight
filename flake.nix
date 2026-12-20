@@ -6,17 +6,27 @@
   outputs = { nixpkgs, ... }:
     let
       system = "x86_64-linux";
-      pkgs = import nixpkgs {
-        inherit system;
-        config.allowUnfreePredicate = package:
-          nixpkgs.lib.getName package == "terraform";
+      pkgs = nixpkgs.legacyPackages.${system};
+
+      terraformVersion = "1.17.2";
+      terraformArchive = pkgs.fetchurl {
+        url = "https://releases.hashicorp.com/terraform/${terraformVersion}/terraform_${terraformVersion}_linux_amd64.zip";
+        hash = "sha256-5vFrLwsTfuVynKqMTnmjuuTuJhrNGYofz6hYSmKWYFs=";
       };
+      terraform = pkgs.runCommand "terraform-${terraformVersion}" {
+        nativeBuildInputs = [ pkgs.unzip ];
+      } ''
+        mkdir -p "$out/bin"
+        unzip -p ${terraformArchive} terraform > "$out/bin/terraform"
+        chmod 0755 "$out/bin/terraform"
+      '';
     in
     {
       devShells.${system}.default = pkgs.mkShell {
-        packages = with pkgs; [
-          awscli2
-          python3
+        packages = [
+          pkgs.awscli2
+          pkgs.gh
+          pkgs.python3
           terraform
         ];
       };
