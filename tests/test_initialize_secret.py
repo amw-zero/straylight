@@ -39,6 +39,34 @@ class InitializeSecretTests(unittest.TestCase):
         self.assertNotIn("test password", json.dumps(stored))
         self.assertEqual(len({stored[name] for name in initializer.AUTH_SECRETS}), 3)
 
+    def test_empty_gateway_file_has_a_safe_error_and_is_never_uploaded(self):
+        client = Mock()
+        client.list_secret_version_ids.return_value = {"Versions": []}
+        argon2 = SimpleNamespace(PasswordHasher=Mock())
+        with tempfile.TemporaryDirectory() as directory, patch.dict("sys.modules", {"argon2": argon2}):
+            files = Path(directory)
+            (files / "ca.crt").touch()
+            with self.assertRaisesRegex(initializer.InitializationError, r"^ca\.crt is empty\.$"):
+                initializer.initialize(client, "arn:test", files, "test password")
+        client.put_secret_value.assert_not_called()
+
+    def test_missing_aws_sdk_is_reported_before_prompting_for_password(self):
+        arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:test"
+        with tempfile.TemporaryDirectory() as directory:
+            files = Path(directory)
+            for name in initializer.VPN_FILES:
+                (files / name).touch()
+            arguments = [str(SOURCE), "--secret-arn", arn, "--vpn-files", directory]
+            with (
+                patch("sys.argv", arguments),
+                patch("sys.stdin.isatty", return_value=True),
+                patch.dict("sys.modules", {"boto3": None}),
+                patch("getpass.getpass") as prompt,
+            ):
+                with self.assertRaisesRegex(initializer.InitializationError, r"Open a fresh \./startdev shell"):
+                    initializer.main()
+            prompt.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -166,9 +166,22 @@ EASYRSA_CRL_DAYS=30 easyrsa gen-crl
 openvpn --genkey secret tls-crypt.key
 ```
 
-Keep the signing key on encrypted offline media, separate from your laptop's normal disk and from the gateway. This signing operation is deliberately a one-time external trust step, with occasional renewals. Prepare only the five issued gateway files: `ca.crt`, the server certificate renamed `server.crt`, its private key renamed `server.key`, `crl.pem`, and `tls-crypt.key`. The server common name must equal the client's `verify-x509-name` value. Never put `ca.key` in the gateway's secret or upload it to the gateway.
+Keep the signing key on encrypted offline media, separate from your laptop's normal disk and from the gateway. On the trusted machine, run the following from the directory containing both `pki/` and `tls-crypt.key`. Use the same server name you passed to `build-server-full`. This creates a separate directory containing just the five issued gateway files.
 
-Initialize the secret from a trusted provisioning environment using your administrative AWS session. The `./startdev` shell includes the Python dependencies for the helper. In another environment, install `argon2-cffi` and `boto3[crt]` if you are using an `aws login` profile. Only the five issued server files need to be made available there. The helper prompts for your owner password without echo, hashes it with Argon2id (64 MiB memory, three iterations), generates persistent random authentication keys, and writes directly to Secrets Manager. It refuses to overwrite an existing secret. Run the helper from a trusted terminal:
+```sh
+server_name=vpn.example.net
+gateway_files=$(mktemp -d "$PWD/gateway-files.XXXXXXXX")
+install -m 600 pki/ca.crt "$gateway_files/ca.crt"
+install -m 600 "pki/issued/$server_name.crt" "$gateway_files/server.crt"
+install -m 600 "pki/private/$server_name.key" "$gateway_files/server.key"
+install -m 600 pki/crl.pem "$gateway_files/crl.pem"
+install -m 600 tls-crypt.key "$gateway_files/tls-crypt.key"
+printf '%s\n' "$gateway_files"
+```
+
+Never put `ca.key` in the gateway's secret or upload it to the gateway.
+
+Initialize the secret from the repository root in a trusted provisioning environment using your administrative AWS session. The `./startdev` shell includes the Python dependencies for the helper. In another environment, install `argon2-cffi` and `boto3[crt]` if you are using an `aws login` profile. Point `--vpn-files` to the absolute path of the directory with the five staged files. The helper prompts for your owner password without echo, hashes it with Argon2id (64 MiB memory, three iterations), generates persistent random authentication keys, and writes directly to Secrets Manager. It refuses to overwrite an existing secret.
 
 ```sh
 AWS_PROFILE=admin python3 tools/initialize-secret.py \
