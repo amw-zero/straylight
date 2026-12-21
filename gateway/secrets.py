@@ -26,12 +26,14 @@ def render_files(bundle, owner_email):
         raise ValueError("an Argon2id password hash is required")
     if not all(re.fullmatch(r"[0-9a-f]{64}", bundle[name]) for name in AUTH_SECRETS):
         raise ValueError("authentication secrets must each be 32 random bytes encoded as lowercase hex")
+    files = {f"vpn/{name}": (bundle[name].encode(), 0o600 if name.endswith(".key") else 0o644)
+             for name in VPN_FILES}
+    if owner_email is None:
+        return files
     users = {"users": {"owner": {
         "disabled": False, "displayname": "Owner", "email": owner_email,
         "password": bundle["password_hash"],
     }}}
-    files = {f"vpn/{name}": (bundle[name].encode(), 0o600 if name.endswith(".key") else 0o644)
-             for name in VPN_FILES}
     files["auth/users.yml"] = (json.dumps(users).encode(), 0o640)
     files["auth/secrets.env"] = (
         "".join(f"{variable}={bundle[name]}\n" for name, variable in AUTH_SECRETS.items()).encode(), 0o600

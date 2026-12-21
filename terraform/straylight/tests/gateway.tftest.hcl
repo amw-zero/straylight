@@ -125,6 +125,47 @@ run "gateway_before_dns" {
   }
 }
 
+run "vpn_only_before_dns" {
+  command = plan
+  variables {
+    hosted_zone_id       = null
+    acme_email           = null
+    vpn_test_client_cidr = "198.51.100.10/32"
+  }
+
+  assert {
+    condition = (
+      length(aws_route53_record.vpn) == 0 &&
+      length(aws_iam_role_policy.dns) == 0 &&
+      output.gateway_instance_id == run.gateway_before_dns.gateway_instance_id &&
+      output.vpn_endpoint == run.gateway_before_dns.gateway_public_ip &&
+      output.deployment.auth_url == null &&
+      toset(keys(output.gateway_configuration)) == toset(["settings.json", "firewall.nft", "openvpn.conf", "openvpn.service", "secrets.py", "secrets.service"]) &&
+      jsondecode(output.gateway_configuration["settings.json"]).owner_email == null
+    )
+    error_message = "VPN-only deployment must use the existing gateway and Elastic IP without configuring DNS or HTTPS."
+  }
+
+  assert {
+    condition = (
+      length(aws_security_group.gateway.ingress) == 1 &&
+      alltrue([for rule in aws_security_group.gateway.ingress :
+        rule.protocol == "udp" && rule.from_port == 1194 && rule.to_port == 1194 &&
+        rule.cidr_blocks == tolist(["198.51.100.10/32"])
+      ])
+    )
+    error_message = "VPN-only deployment must open UDP 1194 to the test client only."
+  }
+}
+
+run "reject_broad_vpn_test_cidr" {
+  command = plan
+  variables {
+    vpn_test_client_cidr = "0.0.0.0/0"
+  }
+  expect_failures = [var.vpn_test_client_cidr]
+}
+
 run "enable_dns_on_existing_gateway" {
   command = plan
 

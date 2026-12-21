@@ -104,7 +104,7 @@ To apply that replacement after review, run the same command without `--plan`. R
 
 ### Test the gateway before DNS
 
-Leave `hosted_zone_id` and `acme_email` unset in `terraform/straylight/terraform.tfvars`. Run `./deploy` with `AWS_PROFILE=straylight-operator`. It provisions the gateway and private applications, then checks via SSM that cloud-init completed. VPN ingress stays closed and the VPN, proxy, and authentication services wait for site configuration. The gateway uses outbound internet access for package downloads and SSM. [SSM network requirements](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html)
+Leave `hosted_zone_id`, `acme_email`, and `vpn_test_client_cidr` unset in `terraform/straylight/terraform.tfvars`. Run `./deploy` with `AWS_PROFILE=straylight-operator`. It provisions the gateway and private applications, then checks via SSM that cloud-init completed. VPN ingress stays closed and the VPN, proxy, and authentication services wait for site configuration. The gateway uses outbound internet access for package downloads and SSM. [SSM network requirements](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html)
 
 Use the instance ID printed by `./deploy` to start a Session Manager shell as admin, either in the AWS console or from `./startdev`. To test gateway-to-app connectivity, get the demo application's private IP from Terraform and request its HTTP service from that session. [AWS Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)
 
@@ -120,11 +120,20 @@ AWS_PROFILE=straylight-operator terraform -chdir=terraform/straylight output -js
 curl --fail --show-error http://DEMO_PRIVATE_IP:3000/
 ```
 
+### Test OpenVPN before DNS
+
+1. Follow [One-time secret initialization and gateway certificate](#one-time-secret-initialization-and-gateway-certificate), then [Provisioning a New Client](#provisioning-a-new-client) for the test device. Use the intended VPN server name on the gateway certificate even if its DNS record does not exist yet. The same secret also contains the credentials Authelia uses later.
+2. Set `vpn_test_client_cidr` in `terraform/straylight/terraform.tfvars` to the test device's public IPv4 address with `/32`. Leave `hosted_zone_id` and `acme_email` unset. Review `AWS_PROFILE=straylight-operator ./deploy --plan` and apply with `AWS_PROFILE=straylight-operator ./deploy`. On an existing gateway, the plan should open only UDP `1194` to that address. Deployment starts OpenVPN and keeps Caddy and Authelia inactive.
+3. Get the Elastic IP with `AWS_PROFILE=straylight-operator terraform -chdir=terraform/straylight output -raw gateway_public_ip`. In the device profile, use `remote GATEWAY_ELASTIC_IP 1194` and set `verify-x509-name` to the exact name on the gateway certificate.
+4. Connect from the test device. Confirm the client receives a `10.8.0.x` address. In a gateway Session Manager shell, run `sudo cat /run/straylight-openvpn/status` and check that the device certificate name appears. Verify the negotiated TLS group on the real client as described in the acceptance checks. The firewall drops ICMP and the VPN routes only to the gateway, so test the demo app separately through SSM until HTTPS is configured.
+
+Remove `vpn_test_client_cidr` and redeploy to close pre-DNS ingress when the test is complete. If you enable DNS, you can keep the setting to continue limiting VPN ingress to the test address.
+
 ### Enable the domain
 
 1. Create or choose a public Route 53 hosted zone and delegate the domain to its nameservers.
 2. Set `deployment_hosted_zone_id` in `terraform/bootstrap/terraform.tfvars` and reapply bootstrap as `admin` to grant access to that zone.
-3. Set the same ID as `hosted_zone_id` and set `acme_email` in `terraform/straylight/terraform.tfvars`. Run `./deploy --plan` as `straylight-operator`. The plan should add DNS records, the gateway's DNS permissions, and VPN ingress while keeping the existing gateway. Apply with `./deploy`, initialize the gateway secret when prompted, then rerun `./deploy` to start the services.
+3. Set the same ID as `hosted_zone_id` and set `acme_email` in `terraform/straylight/terraform.tfvars`. Run `./deploy --plan` as `straylight-operator`. The plan should add DNS records and the gateway's DNS permissions while keeping the existing gateway. If `vpn_test_client_cidr` is unset, VPN ingress allows clients from any IPv4 address. Apply with `./deploy`. If prompted, initialize the gateway secret and rerun `./deploy`.
 
 For emergency access, open a Session Manager shell from the AWS console or from `./startdev`, which supplies the Session Manager plugin.
 
@@ -142,9 +151,9 @@ sudo journalctl -u cloud-final --no-pager
 
 The first successful site configuration enables the gateway services for reboot. `straylight-secrets.service` loads credentials before OpenVPN and Authelia on each boot; startup fails closed if AWS access or the secret is unavailable. A running gateway uses its loaded credentials rather than calling Secrets Manager for each request. Runtime files live under `/run/straylight`, on the OS's volatile runtime filesystem: VPN private keys and the auth environment are `0600`, the user database is `0640 root:authelia`, and the public CRL is readable by the unprivileged OpenVPN worker. The unit keeps this directory available for the lifetime of the services. Caddy certificate storage and the Authelia database remain on encrypted EBS. Never paste secret values into Run Command parameters or shell commands; the retrieval helper suppresses sensitive error details in logs.
 
-## One-time secret initialization and device certificates
+## One-time secret initialization and gateway certificate
 
-On a separate trusted machine, outside this repository, use a maintained Easy-RSA installation and OpenVPN CLI. Keep the CA signing key encrypted and offline. An example RSA PKI (replace the domain):
+On a separate trusted machine, outside this repository, use a maintained Easy-RSA installation and OpenVPN CLI. Keep the CA signing key encrypted and offline. Replace `vpn.example.net` in the `build-server-full` command below with the VPN server name you want on the certificate. Use that same name in the client's `verify-x509-name` setting, including when testing against the Elastic IP before DNS is ready.
 
 ```sh
 export EASYRSA_PKI="$PWD/pki"
@@ -153,28 +162,48 @@ export EASYRSA_KEY_SIZE=3072
 easyrsa init-pki
 easyrsa build-ca
 EASYRSA_CERT_EXPIRE=365 easyrsa build-server-full vpn.example.net nopass
-EASYRSA_CERT_EXPIRE=90 easyrsa build-client-full phone
-EASYRSA_CERT_EXPIRE=90 easyrsa build-client-full laptop
 EASYRSA_CRL_DAYS=30 easyrsa gen-crl
 openvpn --genkey secret tls-crypt.key
 ```
 
 Keep the signing key on encrypted offline media, separate from your laptop's normal disk and from the gateway. This signing operation is deliberately a one-time external trust step, with occasional renewals. Prepare only the five issued gateway files: `ca.crt`, the server certificate renamed `server.crt`, its private key renamed `server.key`, `crl.pem`, and `tls-crypt.key`. The server common name must equal the client's `verify-x509-name` value. Never put `ca.key` in the gateway's secret or upload it to the gateway.
 
-Initialize the secret from a trusted provisioning environment, such as AWS CloudShell, using your administrative AWS session. Only the issued server files need to be made available there; they do not need to live on the deployment laptop. The helper reads those five named files, prompts for your owner password without echo, hashes it with Argon2id (64 MiB memory, three iterations), generates persistent random authentication keys, and writes directly to Secrets Manager. It never prints the secret or the password and refuses to overwrite an existing secret. Run these commands in that provisioning environment, not in an SSM Run Command:
+Initialize the secret from a trusted provisioning environment using your administrative AWS session. The `./startdev` shell includes the Python dependencies for the helper. In another environment, install `argon2-cffi` and `boto3[crt]` if you are using an `aws login` profile. Only the five issued server files need to be made available there. The helper prompts for your owner password without echo, hashes it with Argon2id (64 MiB memory, three iterations), generates persistent random authentication keys, and writes directly to Secrets Manager. It refuses to overwrite an existing secret. Run the helper from a trusted terminal:
 
 ```sh
-python3 -m pip install --user 'argon2-cffi==25.1.0'
-python3 tools/initialize-secret.py \
+AWS_PROFILE=admin python3 tools/initialize-secret.py \
   --secret-arn arn:aws:secretsmanager:REGION:ACCOUNT:secret:straylight/gateway-SUFFIX \
   --vpn-files /path/to/issued-server-files
 ```
 
-Use the secret ARN printed by the initial `./deploy`. Remove temporary uploaded server-file copies from the provisioning environment after successful initialization. Keep your normal password in your password manager; only its hash is stored in the secret. No Vault server, permanent laptop secret directory, or local SSH key is needed. Rerun `./deploy` to finish gateway configuration.
+Use the secret ARN printed by `./deploy` when you first enable the VPN, or read it with `AWS_PROFILE=straylight-operator terraform -chdir=terraform/straylight output -json deployment`. Remove temporary uploaded server-file copies from the provisioning environment after successful initialization. Keep your normal password in your password manager; only its hash is stored in the secret. No Vault server, permanent laptop secret directory, or local SSH key is needed. Rerun `./deploy` to finish gateway configuration.
 
 The secret's JSON schema is the five VPN file names above plus `password_hash`, `session_secret`, `storage_encryption_key`, and `jwt_secret`. The final three values must each be 32 cryptographically random bytes encoded as 64 lowercase hexadecimal characters. The helper creates these automatically. Do not regenerate `storage_encryption_key` while retaining the Authelia database: it encrypts authenticator registrations and other stored state. Updates to VPN credentials must preserve all authentication fields. The gateway rejects unexpected fields, including `ca.key`.
 
-Make a unique profile for each device from [client.ovpn.example](gateway/client.ovpn.example), correcting the hostname and embedding or securely packaging its CA, certificate, encrypted private key, and tls-crypt key. Deliver profiles over a trusted channel; store recovery copies encrypted. The shared tls-crypt key conceals the control channel; unique certificates identify devices. Neither side allows a classical key-exchange group or compression.
+## Provisioning a New Client
+
+Issue one certificate and private key per device. On the trusted CA machine, run this from the same directory where you created the existing `pki/`. Choose a unique name for the device, such as `phone` or `laptop`, and set a passphrase when Easy-RSA prompts for one.
+
+```sh
+export EASYRSA_PKI="$PWD/pki"
+export EASYRSA_ALGO=rsa
+export EASYRSA_KEY_SIZE=3072
+device_name=laptop
+EASYRSA_CERT_EXPIRE=90 easyrsa build-client-full "$device_name"
+```
+
+Copy [client.ovpn.example](gateway/client.ovpn.example) for this device. Embed these files in the profile or securely package them with the profile and update its file references.
+
+| Profile directive | File |
+| --- | --- |
+| `ca` | `pki/ca.crt` |
+| `cert` | `pki/issued/<device_name>.crt` |
+| `key` | `pki/private/<device_name>.key` |
+| `tls-crypt` | The existing shared `tls-crypt.key` created during gateway setup |
+
+Set `remote` to the VPN hostname or, for a [pre-DNS test](#test-openvpn-before-dns), the gateway's Elastic IP. Keep `verify-x509-name` set to the name on the gateway certificate in either case. Deliver the profile and its files over a trusted channel, store recovery copies encrypted, and import the profile on the device. Confirm the device can connect and appears in the OpenVPN status.
+
+The gateway already trusts certificates issued by this CA, so enrolling a client requires no Secrets Manager update or gateway redeploy. If VPN ingress is limited by `vpn_test_client_cidr`, the device must connect from that allowed public IP.
 
 Renew device certificates before 90 days, the server before 365 days, and the CRL **before 30 days**. To revoke a lost device, use `easyrsa revoke phone`, generate a fresh CRL, update only `crl.pem` in the existing Secrets Manager JSON value from your trusted provisioning environment, and run `./deploy`. Preserve the other fields. The script restarts OpenVPN and Caddy when VPN credentials change; this terminates all current VPN sessions, including the revoked device. Test that it cannot reconnect. A missing or expired CRL is an outage to repair, never a reason to disable revocation checks.
 

@@ -25,6 +25,17 @@ variable "hosted_zone_id" {
   default     = null
 }
 
+variable "vpn_test_client_cidr" {
+  description = "Optional public client IPv4 /32 for testing OpenVPN, including before DNS. When set, only this address may reach the VPN."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.vpn_test_client_cidr == null || try(can(cidrnetmask(var.vpn_test_client_cidr)) && endswith(var.vpn_test_client_cidr, "/32"), false)
+    error_message = "Provide the test client's IPv4 address with a /32 prefix length."
+  }
+}
+
 variable "ami_id" {
   description = "Pinned Debian 13 amd64 AMI in this region, with cloud-init, Python 3, and the admin user."
   type        = string

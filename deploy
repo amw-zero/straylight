@@ -144,11 +144,14 @@ def main():
         wait_for_command(aws, command, instance)
         if not deployment["vpn_endpoint"]:
             print(f"Gateway {instance} finished bootstrapping and is available through SSM in {region}.")
-            print("Set up the domain before enabling VPN and HTTPS. See OPERATIONS.md.")
+            print("See OPERATIONS.md to enable the VPN or set up the domain.")
             return
         print(f"Configured gateway: {deployment['vpn_endpoint']}")
-        print(f"Authentication portal: {deployment['auth_url']}")
-        print("Complete the device, certificate, and MFA acceptance checks in OPERATIONS.md before use.")
+        if deployment["auth_url"]:
+            print(f"Authentication portal: {deployment['auth_url']}")
+            print("Complete the device, certificate, and MFA acceptance checks in OPERATIONS.md before use.")
+        else:
+            print("OpenVPN is ready for a client test against the Elastic IP. See OPERATIONS.md.")
 
 
 if __name__ == "__main__":

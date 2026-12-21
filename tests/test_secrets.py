@@ -65,6 +65,10 @@ class SecretTests(unittest.TestCase):
             rotated = dict(bundle(), **{"server.key": "rotated key"})
             self.assertEqual(secrets.install_files(secrets.render_files(rotated, "owner@example.net"), runtime, 1234), {"vpn": True, "auth": False})
 
+    def test_vpn_only_configuration_writes_only_vpn_credentials(self):
+        files = secrets.render_files(bundle(), None)
+        self.assertEqual(set(files), {f"vpn/{name}" for name in secrets.VPN_FILES})
+
     def test_sdk_uses_role_credentials_and_reads_only_the_configured_secret(self):
         settings = {"region": "us-east-1", "secret_arn": "arn:secret:test", "owner_email": "owner@example.net"}
         client = Mock()

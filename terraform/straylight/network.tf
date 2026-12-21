@@ -62,11 +62,11 @@ resource "aws_security_group" "gateway" {
   description = "Only OpenVPN is public."
   vpc_id      = aws_vpc.main.id
 
-  ingress = var.hosted_zone_id == null ? [] : [{
+  ingress = !local.vpn_enabled ? [] : [{
     protocol         = "udp"
     from_port        = 1194
     to_port          = 1194
-    cidr_blocks      = ["0.0.0.0/0"]
+    cidr_blocks      = [coalesce(var.vpn_test_client_cidr, "0.0.0.0/0")]
     ipv6_cidr_blocks = []
     prefix_list_ids  = []
     security_groups  = []

@@ -14,12 +14,18 @@ data "aws_route53_zone" "main" {
 locals {
   domain           = var.hosted_zone_id == null ? null : trimsuffix(data.aws_route53_zone.main[0].name, ".")
   gateway_iam_path = var.gateway_permissions_boundary_arn == null ? "/" : "/straylight/"
-  gateway_service_files = {
-    for name in ["firewall.nft", "openvpn.conf", "openvpn.service", "caddy.service", "authelia.service", "secrets.py", "secrets.service"] :
+  vpn_enabled      = var.hosted_zone_id != null || var.vpn_test_client_cidr != null
+  vpn_endpoint     = var.hosted_zone_id != null ? aws_route53_record.vpn[0].fqdn : (local.vpn_enabled ? aws_eip.gateway.public_ip : null)
+  vpn_service_files = {
+    for name in ["firewall.nft", "openvpn.conf", "openvpn.service", "secrets.py", "secrets.service"] :
+    name => file("${path.module}/../../gateway/${name}")
+  }
+  https_service_files = {
+    for name in ["caddy.service", "authelia.service"] :
     name => file("${path.module}/../../gateway/${name}")
   }
   caddy_sha256 = filesha256(var.gateway_caddy_binary)
-  gateway_bootstrap_files = merge(local.gateway_service_files, {
+  gateway_bootstrap_files = merge(local.vpn_service_files, local.https_service_files, {
     "install.sh" = file("${path.module}/../../gateway/install.sh")
     "caddy-artifact.json" = jsonencode({
       bucket = aws_s3_object.gateway_caddy.bucket
@@ -28,23 +34,30 @@ locals {
       sha256 = local.caddy_sha256
     })
   })
-  gateway_files = var.hosted_zone_id == null ? {} : merge(
-    local.gateway_service_files,
-    {
-      "Caddyfile" = templatefile("${path.module}/../../gateway/Caddyfile.tftpl", {
-        domain         = local.domain
-        hosted_zone_id = var.hosted_zone_id
-        acme_email     = var.acme_email
-        acme_directory = var.acme_directory
-        applications   = { for name, app in var.applications : name => "${aws_instance.application[name].private_ip}:${app.port}" }
-      })
-      "authelia.yml" = templatefile("${path.module}/../../gateway/authelia.yml.tftpl", { domain = local.domain })
-      "settings.json" = jsonencode({
-        region      = var.aws_region
-        secret_arn  = aws_secretsmanager_secret.gateway.arn
-        owner_email = var.acme_email
-      })
-    }
+  gateway_files = merge(
+    local.vpn_enabled ? merge(
+      local.vpn_service_files,
+      {
+        "settings.json" = jsonencode({
+          region      = var.aws_region
+          secret_arn  = aws_secretsmanager_secret.gateway.arn
+          owner_email = local.domain == null ? null : var.acme_email
+        })
+      }
+    ) : {},
+    var.hosted_zone_id == null ? {} : merge(
+      local.https_service_files,
+      {
+        "Caddyfile" = templatefile("${path.module}/../../gateway/Caddyfile.tftpl", {
+          domain         = local.domain
+          hosted_zone_id = var.hosted_zone_id
+          acme_email     = var.acme_email
+          acme_directory = var.acme_directory
+          applications   = { for name, app in var.applications : name => "${aws_instance.application[name].private_ip}:${app.port}" }
+        })
+        "authelia.yml" = templatefile("${path.module}/../../gateway/authelia.yml.tftpl", { domain = local.domain })
+      }
+    )
   )
 }
 

@@ -4,6 +4,9 @@ ami_id = "ami-0ad08ee71da633a8c"
 # Copy the bucket name from backend.s3.tfbackend.
 gateway_artifact_bucket = "REPLACE_WITH_BOOTSTRAP_BUCKET"
 
+# Optional to test OpenVPN against the Elastic IP from one public IPv4 address.
+# vpn_test_client_cidr = "198.51.100.10/32"
+
 # Set both when ready to enable DNS, VPN, and HTTPS.
 # hosted_zone_id = "Z_REPLACE_WITH_EXISTING_PUBLIC_ZONE"
 # acme_email     = "owner@example.net"

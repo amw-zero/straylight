@@ -28,9 +28,13 @@ tool, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
 with open(os.environ["DEPLOY_TEST_LOG"], "a") as log:
     log.write(json.dumps({"tool": tool, "args": args}) + "\n")
 if tool == "terraform" and "output" in args:
+    vpn_only = os.environ.get("DEPLOY_TEST_VPN_ONLY")
     if args[-1] == "deployment":
-        no_dns = os.environ.get("DEPLOY_TEST_NO_DNS")
-        print(json.dumps({"instance_id": "i-0123456789abcdef0", "region": "us-east-1", "vpn_endpoint": None if no_dns else "vpn.example.net", "auth_url": None if no_dns else "https://auth.apps.example.net", "secret_arn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:straylight/gateway-ABCDEF"}))
+        no_dns = vpn_only or os.environ.get("DEPLOY_TEST_NO_DNS")
+        endpoint = "198.51.100.20" if vpn_only else (None if no_dns else "vpn.example.net")
+        print(json.dumps({"instance_id": "i-0123456789abcdef0", "region": "us-east-1", "vpn_endpoint": endpoint, "auth_url": None if no_dns else "https://auth.apps.example.net", "secret_arn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:straylight/gateway-ABCDEF"}))
+    elif vpn_only:
+        print(json.dumps({"openvpn.conf": "test configuration", "settings.json": "{}"}))
     else:
         print(json.dumps({"Caddyfile": "test configuration", "authelia.yml": "test configuration", "settings.json": "{}"}))
 elif tool == "aws":
@@ -115,6 +119,16 @@ class DeployTests(unittest.TestCase):
         plan = next(call for call in calls if "plan" in call["args"])
         apply = next(call for call in calls if "apply" in call["args"])
         self.assertEqual(next(arg[5:] for arg in plan["args"] if arg.startswith("-out=")), apply["args"][-1])
+
+    def test_vpn_only_deploy_checks_secret_and_uses_elastic_ip(self):
+        self.environment["DEPLOY_TEST_VPN_ONLY"] = "1"
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Configured gateway: 198.51.100.20", result.stdout)
+        self.assertNotIn("Authentication portal:", result.stdout)
+        calls = self.commands()
+        self.assertTrue(any("list-secret-version-ids" in call["args"] for call in calls))
+        self.assertTrue(any("gateway_configuration" in call["args"] for call in calls))
 
     def test_failed_remote_configuration_is_reported(self):
         self.environment["DEPLOY_TEST_FAIL"] = "1"

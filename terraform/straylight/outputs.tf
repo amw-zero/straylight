@@ -3,7 +3,7 @@ output "gateway_instance_id" {
 }
 
 output "vpn_endpoint" {
-  value = one(aws_route53_record.vpn[*].fqdn)
+  value = local.vpn_endpoint
 }
 
 output "gateway_public_ip" {
@@ -32,7 +32,7 @@ output "deployment" {
   value = {
     instance_id  = aws_instance.gateway.id
     region       = var.aws_region
-    vpn_endpoint = one(aws_route53_record.vpn[*].fqdn)
+    vpn_endpoint = local.vpn_endpoint
     auth_url     = local.domain == null ? null : "https://auth.apps.${local.domain}"
     secret_arn   = aws_secretsmanager_secret.gateway.arn
   }

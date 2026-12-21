@@ -26,7 +26,7 @@
         packages = [
           pkgs.awscli2
           pkgs.gh
-          pkgs.python3
+          (pkgs.python3.withPackages (pythonPackages: with pythonPackages; [ argon2-cffi awscrt boto3 ]))
           pkgs.ssm-session-manager-plugin
           terraform
         ];
