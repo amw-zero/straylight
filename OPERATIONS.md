@@ -214,6 +214,8 @@ python3 /path/to/straylight/tools/build-client-profile.py "$device_name" \
 
 The builder embeds the CA certificate, device certificate, device key, and shared `tls-crypt.key` in `<device_name>.ovpn`. Transfer that one file over a trusted channel and import it on the device. Store recovery copies encrypted. If the client key has a passphrase, OpenVPN still needs it to connect. Confirm the device can connect and appears in the OpenVPN status.
 
+After the VPN connects, configure and verify app DNS on the device using [Linux with NetworkManager](#split-dns-on-linux-with-networkmanager) or [Mobile clients](#split-dns-on-mobile-clients). If the device already has a valid profile, reuse it for this step.
+
 The gateway already trusts certificates issued by this CA, so enrolling a client requires no Secrets Manager update or gateway redeploy. If VPN ingress is limited by `vpn_test_client_cidr`, the device must connect from that allowed public IP.
 
 Renew device certificates before 90 days, the server before 365 days, and the CRL **before 30 days**. To revoke a lost device, use `easyrsa revoke phone`, generate a fresh CRL, update only `crl.pem` in the existing Secrets Manager JSON value from your trusted provisioning environment, and run `./deploy`. Preserve the other fields. The script restarts OpenVPN and Caddy when VPN credentials change; this terminates all current VPN sessions, including the revoked device. Test that it cannot reconnect. A missing or expired CRL is an outage to repair, never a reason to disable revocation checks.
@@ -227,6 +229,58 @@ sudo /usr/sbin/openvpn --config "$HOME/vpn_creds/laptop.ovpn"
 ```
 
 If prompted, enter the passphrase for the laptop's private key. Wait for `Initialization Sequence Completed` and keep the terminal open. In a second terminal, run `ip route get 10.8.0.1` and check that the route uses the VPN tunnel interface with a `10.8.0.x` source address. Press `Ctrl+C` in the OpenVPN terminal to disconnect.
+
+### Split DNS on Linux with NetworkManager
+
+The NetworkManager setup below applies the DNS rule when you connect the VPN and removes it when you disconnect. Replace `apps.example.net` with your app domain, such as `apps.straylightzero.net`.
+
+1. Disconnect the command-line OpenVPN session. On Debian, install the OpenVPN plugin and the dnsmasq binary if needed.
+
+   ```sh
+   sudo apt install network-manager-openvpn dnsmasq-base
+   ```
+
+2. If NetworkManager already uses `dnsmasq` or `systemd-resolved`, keep that backend. On a Debian desktop using plain `/etc/resolv.conf`, enable NetworkManager's dnsmasq backend. Restarting NetworkManager can briefly interrupt the network connection.
+
+   ```sh
+   printf '[main]\ndns=dnsmasq\n' | sudo tee /etc/NetworkManager/conf.d/90-straylight-split-dns.conf
+   sudo systemctl restart NetworkManager
+   ```
+
+3. Import the existing profile once. If you already imported it, skip the import command and use the existing connection name. Set `vpn_connection` below to the name printed by `nmcli` and `apps_domain` to your app domain. The `~` marks it as a DNS routing domain. The default internet route stays on the normal connection.
+
+   ```sh
+   nmcli connection import type openvpn file "$HOME/vpn_creds/laptop.ovpn"
+   vpn_connection=laptop
+   apps_domain=apps.example.net
+   nmcli connection modify "$vpn_connection" \
+     ipv4.routes 10.8.0.1/32 ipv4.ignore-auto-routes yes ipv6.ignore-auto-routes yes \
+     ipv4.dns 10.8.0.1 ipv4.dns-search "~$apps_domain" \
+     ipv4.ignore-auto-dns yes ipv6.ignore-auto-dns yes \
+     ipv4.never-default yes ipv6.never-default yes
+   ```
+
+4. If the client private key is passphrase-protected, set NetworkManager to ask for its passphrase each time. This also fixes activation failing with `No valid secrets` when the prompt is missing.
+
+   ```sh
+   nmcli connection modify "$vpn_connection" +vpn.data cert-pass-flags=2
+   ```
+
+   Activate the connection. At the **Certificate password** prompt, enter the PEM passphrase for this device's private key.
+
+   ```sh
+   nmcli --ask connection up "$vpn_connection"
+   ```
+
+5. Check the gateway's OpenVPN logs for the negotiated TLS group before using the imported connection. Debian's NetworkManager OpenVPN importer can omit the profile's `tls-groups` directive, and the gateway enforces the required group. Follow [Acceptance evidence](#acceptance-evidence) to verify it. Run `getent ahostsv4 "demo.$apps_domain"` and check for `10.8.0.1`. With a production certificate, open `https://demo.apps.example.net/` using your domain and confirm the redirect to Authelia. Verify that ordinary sites still resolve. Run `nmcli connection down "$vpn_connection"` and confirm the private app is unreachable after disconnecting.
+
+If the app fails to resolve while connected, query `10.8.0.1` directly with `dig @10.8.0.1 "demo.$apps_domain" A`. If that query fails, check `sudo journalctl -u straylight-dns -n 50 --no-pager` on the gateway. If that query works, check the laptop's NetworkManager DNS backend and routing domain. On a laptop with an active VPN, the direct query tests the gateway independently of the laptop's resolver configuration.
+
+### Split DNS on mobile clients
+
+On iOS, import the device's own `.ovpn` file into OpenVPN Connect. Check the negotiated TLS group as described in [Acceptance evidence](#acceptance-evidence).
+
+The current profile builder and gateway OpenVPN configuration do not supply mobile split DNS settings. [OpenVPN Connect supports per-domain DNS on iOS](https://openvpn.net/connect-docs/dns-servers-mobile-behavior/). A mobile configuration needs to resolve the app domain through `10.8.0.1` and leave other DNS queries on the device's normal resolver. Verify this on Wi-Fi and cellular, including that the app is unreachable after disconnecting. The public wildcard can make a browser test pass even when split DNS is inactive. Verify the DNS path on the device before relying on it. Validate other mobile clients separately.
 
 ## Local user and MFA
 

@@ -1,0 +1,17 @@
+[Unit]
+Description=Straylight VPN DNS
+Requires=straylight-openvpn.service
+After=straylight-openvpn.service
+PartOf=straylight-openvpn.service
+
+[Service]
+Type=exec
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/straylight/dnsmasq.conf
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

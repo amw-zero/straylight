@@ -65,8 +65,8 @@ Example values only; choose non-overlapping addresses before deployment.
 | VPN endpoint | vpn.example.net -> gateway Elastic IP |
 | VPN subnet | 10.8.0.0/24 |
 | Gateway VPN IP | 10.8.0.1 |
-| App DNS | *.apps.example.net -> 10.8.0.1 |
-| Auth portal | auth.apps.example.net -> 10.8.0.1 (covered by wildcard) |
+| App DNS | Each configured app under apps.example.net resolves to 10.8.0.1 over the VPN |
+| Auth portal | auth.apps.example.net -> 10.8.0.1 over the VPN |
 | VPC | 10.42.0.0/16 |
 | Gateway subnet | 10.42.0.0/24 (internet gateway route) |
 | Application subnet | 10.42.1.0/24 (private; no direct internet gateway route) |
@@ -76,13 +76,19 @@ Example values only; choose non-overlapping addresses before deployment.
 
 Use one VPC and, initially, one availability zone. Reuse existing suitable networking if it meets the invariants; otherwise create a minimal VPC with a public and private subnet. No public IPv4 or globally routable IPv6 on application instances. Do not expose IPv6 unintentionally.
 
-Gateway security group: public inbound UDP 1194 only. No public SSH, HTTP, HTTPS or container management ports. Gateway host firewall: accept HTTPS and optionally administrative SSH on the VPN interface only; deny client-to-client traffic and VPN-to-VPC forwarding. Do not push a default route or the full VPC CIDR to VPN clients; route only the gateway VPN address (or narrowly necessary VPN subnet). The proxy itself has VPC access.
+Gateway security group: public inbound UDP 1194 only. No public SSH, HTTP, HTTPS, DNS or container management ports. Gateway host firewall: accept DNS, HTTPS and optionally administrative SSH on the VPN interface only; deny client-to-client traffic and VPN-to-VPC forwarding. Do not push a default route or the full VPC CIDR to VPN clients; route only the gateway VPN address (or narrowly necessary VPN subnet). The proxy itself has VPC access.
 
 Application security group: allow the application's HTTP port only from the gateway security group; no broad VPC CIDR ingress. If SSH is necessary, allow it from the gateway security group and use SSH ProxyJump with private keys held on the administrator's device. No forwarded VPN route to backends. Disable unnecessary app-to-app ingress. Restrict egress as practical without breaking updates, time sync, DNS or intended application functionality.
 
 For private instances, do not assume outbound internet access. Start with artifacts and packages prepared on an internet-connected machine and transferred through the administrative jump host (including offline AMI/image updates if practical). Document a reproducible updates/deployment mechanism before production. If routine outbound connectivity is necessary, propose the smallest approved egress design and cost; do not enable general forwarding or add a NAT service by default.
 
-Public DNS may return a private IP; this does not expose the service. Some resolvers reject private answers as DNS rebinding protection, and network overlaps are possible. Test on real Wi-Fi and cellular connections; consider private/split DNS only if necessary. Public DNS and certificate transparency can disclose hostnames or the wildcard namespace; they do not carry application payloads.
+### Split DNS
+
+Use split DNS for `apps.example.net`. The public wildcard address record returns `10.8.0.1`, which some network resolvers filter as DNS rebinding protection. Connected clients send only queries for `apps.example.net` to `10.8.0.1` through OpenVPN. Other queries use the client's usual resolver, including `vpn.example.net` before the tunnel connects.
+
+The gateway runs a dedicated dnsmasq instance bound to `10.8.0.1`. It serves local records for Authelia and the applications configured in Terraform, with no upstream servers. The host firewall permits TCP and UDP port 53 on `tun0` for that address. Linux desktop clients use a per-connection routing domain in NetworkManager.
+
+Keep the public VPN address record and the public ACME DNS-01 challenge path. Caddy checks ACME TXT propagation through the VPC resolver. Retain the public app wildcard address record during client migration and remove it after confirming split DNS on the supported devices. Test browser access on Wi-Fi and cellular, including disconnect behavior.
 
 ## 4. Device authentication: OpenVPN
 

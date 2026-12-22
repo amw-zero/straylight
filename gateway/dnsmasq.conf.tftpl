@@ -1,0 +1,11 @@
+listen-address=10.8.0.1
+bind-interfaces
+no-resolv
+no-hosts
+pid-file=
+
+local=/apps.${domain}/
+host-record=auth.apps.${domain},10.8.0.1
+%{ for name in applications ~}
+host-record=${name}.apps.${domain},10.8.0.1
+%{ endfor ~}

@@ -27,6 +27,14 @@ if [ -f Caddyfile ]; then
     /usr/local/bin/authelia config validate --config "$PWD/authelia.yml"
   )
 fi
+if [ -f dnsmasq.conf ]; then
+  if [ ! -x /usr/sbin/dnsmasq ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o Acquire::Retries=5 update
+    apt-get -o DPkg::Lock::Timeout=60 -o Acquire::Retries=5 install -y --no-install-recommends dnsmasq-base
+  fi
+  /usr/sbin/dnsmasq --test --conf-file="$PWD/dnsmasq.conf"
+fi
 /usr/local/sbin/openvpn --config "$PWD/openvpn.conf" --show-groups >/dev/null
 nft -c -f firewall.nft
 
@@ -63,6 +71,22 @@ done
 ip -4 address show dev tun0 | grep -Fq 'inet 10.8.0.1/24'
 systemctl is-active --quiet straylight-openvpn
 systemctl enable straylight-secrets straylight-openvpn
+
+if [ -f dnsmasq.conf ]; then
+  changed=false
+  update_file dnsmasq.conf /etc/straylight/dnsmasq.conf 644 root
+  update_file dns.service /etc/systemd/system/straylight-dns.service 644 root
+  systemctl daemon-reload
+  if "$changed"; then
+    systemctl restart straylight-dns
+  else
+    systemctl start straylight-dns
+  fi
+  systemctl is-active --quiet straylight-dns
+  systemctl enable straylight-dns
+elif [ -f /etc/systemd/system/straylight-dns.service ]; then
+  systemctl disable --now straylight-dns
+fi
 
 if [ ! -f Caddyfile ]; then
   systemctl disable --now straylight-caddy straylight-authelia

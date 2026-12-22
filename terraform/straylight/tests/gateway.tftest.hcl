@@ -89,7 +89,8 @@ run "second_application" {
       length(aws_instance.application) == 2 &&
       aws_vpc_security_group_egress_rule.backend_http["notes"].to_port == 8080 &&
       aws_instance.application["notes"].instance_type == "t3.small" &&
-      length(aws_route53_record.applications[0].records) == 1 && contains(aws_route53_record.applications[0].records, "10.8.0.1")
+      length(aws_route53_record.applications[0].records) == 1 && contains(aws_route53_record.applications[0].records, "10.8.0.1") &&
+      strcontains(output.gateway_configuration["dnsmasq.conf"], "host-record=notes.apps.example.net,10.8.0.1")
     )
     error_message = "Adding an app must preserve private addressing and its independent settings."
   }
@@ -176,6 +177,16 @@ run "enable_dns_on_existing_gateway" {
       aws_route53_record.applications[0].name == "*.apps.example.net"
     )
     error_message = "Adding DNS should keep the existing gateway instance."
+  }
+
+  assert {
+    condition = (
+      contains(keys(output.gateway_configuration), "dns.service") &&
+      strcontains(output.gateway_configuration["dnsmasq.conf"], "listen-address=10.8.0.1") &&
+      strcontains(output.gateway_configuration["dnsmasq.conf"], "host-record=auth.apps.example.net,10.8.0.1") &&
+      strcontains(output.gateway_configuration["dnsmasq.conf"], "host-record=demo.apps.example.net,10.8.0.1")
+    )
+    error_message = "The gateway must serve the portal and configured app names on the VPN address."
   }
 }
 

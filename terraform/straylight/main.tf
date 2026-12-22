@@ -48,6 +48,11 @@ locals {
     var.hosted_zone_id == null ? {} : merge(
       local.https_service_files,
       {
+        "dns.service" = file("${path.module}/../../gateway/dns.service")
+        "dnsmasq.conf" = templatefile("${path.module}/../../gateway/dnsmasq.conf.tftpl", {
+          domain       = local.domain
+          applications = keys(var.applications)
+        })
         "Caddyfile" = templatefile("${path.module}/../../gateway/Caddyfile.tftpl", {
           domain         = local.domain
           hosted_zone_id = var.hosted_zone_id
