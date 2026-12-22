@@ -205,16 +205,14 @@ device_name=laptop
 EASYRSA_CERT_EXPIRE=90 easyrsa build-client-full "$device_name"
 ```
 
-Copy [client.ovpn.example](gateway/client.ovpn.example) for this device. Embed these files in the profile or securely package them with the profile and update its file references.
+From the same directory containing `pki/` and `tls-crypt.key`, run the profile builder from the Straylight checkout. Replace `/path/to/straylight` with the checkout path and `vpn.example.net` with the name on the gateway certificate. For a [pre-DNS test](#test-openvpn-before-dns), use the gateway's Elastic IP for `--remote` and keep `--server-name` set to the certificate name.
 
-| Profile directive | File |
-| --- | --- |
-| `ca` | `pki/ca.crt` |
-| `cert` | `pki/issued/<device_name>.crt` |
-| `key` | `pki/private/<device_name>.key` |
-| `tls-crypt` | The existing shared `tls-crypt.key` created during gateway setup |
+```sh
+python3 /path/to/straylight/tools/build-client-profile.py "$device_name" \
+  --remote vpn.example.net --server-name vpn.example.net
+```
 
-Set `remote` to the VPN hostname or, for a [pre-DNS test](#test-openvpn-before-dns), the gateway's Elastic IP. Keep `verify-x509-name` set to the name on the gateway certificate in either case. Deliver the profile and its files over a trusted channel, store recovery copies encrypted, and import the profile on the device. Confirm the device can connect and appears in the OpenVPN status.
+The builder embeds the CA certificate, device certificate, device key, and shared `tls-crypt.key` in `<device_name>.ovpn`. Transfer that one file over a trusted channel and import it on the device. Store recovery copies encrypted. If the client key has a passphrase, OpenVPN still needs it to connect. Confirm the device can connect and appears in the OpenVPN status.
 
 The gateway already trusts certificates issued by this CA, so enrolling a client requires no Secrets Manager update or gateway redeploy. If VPN ingress is limited by `vpn_test_client_cidr`, the device must connect from that allowed public IP.
 
