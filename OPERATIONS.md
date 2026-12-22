@@ -125,7 +125,7 @@ curl --fail --show-error http://DEMO_PRIVATE_IP:3000/
 1. Follow [One-time secret initialization and gateway certificate](#one-time-secret-initialization-and-gateway-certificate), then [Provisioning a New Client](#provisioning-a-new-client) for the test device. Use the intended VPN server name on the gateway certificate even if its DNS record does not exist yet. The same secret also contains the credentials Authelia uses later.
 2. Set `vpn_test_client_cidr` in `terraform/straylight/terraform.tfvars` to the test device's public IPv4 address with `/32`. Leave `hosted_zone_id` and `acme_email` unset. Review `AWS_PROFILE=straylight-operator ./deploy --plan` and apply with `AWS_PROFILE=straylight-operator ./deploy`. On an existing gateway, the plan should open only UDP `1194` to that address. Deployment starts OpenVPN and keeps Caddy and Authelia inactive.
 3. Get the Elastic IP with `AWS_PROFILE=straylight-operator terraform -chdir=terraform/straylight output -raw gateway_public_ip`. In the device profile, use `remote GATEWAY_ELASTIC_IP 1194` and set `verify-x509-name` to the exact name on the gateway certificate.
-4. Connect from the test device. Confirm the client receives a `10.8.0.x` address. In a gateway Session Manager shell, run `sudo cat /run/straylight-openvpn/status` and check that the device certificate name appears. Verify the negotiated TLS group on the real client as described in the acceptance checks. The firewall drops ICMP and the VPN routes only to the gateway, so test the demo app separately through SSM until HTTPS is configured.
+4. Connect from the test device. For the OpenVPN CLI, follow [Connect from a Debian laptop](#connect-from-a-debian-laptop). Confirm the client receives a `10.8.0.x` address. In a gateway Session Manager shell, run `sudo cat /run/straylight-openvpn/status` and check that the device certificate name appears. Verify the negotiated TLS group on the real client as described in the acceptance checks. The firewall drops ICMP and the VPN routes only to the gateway, so test the demo app separately through SSM until HTTPS is configured.
 
 Remove `vpn_test_client_cidr` and redeploy to close pre-DNS ingress when the test is complete. If you enable DNS, you can keep the setting to continue limiting VPN ingress to the test address.
 
@@ -217,6 +217,16 @@ The builder embeds the CA certificate, device certificate, device key, and share
 The gateway already trusts certificates issued by this CA, so enrolling a client requires no Secrets Manager update or gateway redeploy. If VPN ingress is limited by `vpn_test_client_cidr`, the device must connect from that allowed public IP.
 
 Renew device certificates before 90 days, the server before 365 days, and the CRL **before 30 days**. To revoke a lost device, use `easyrsa revoke phone`, generate a fresh CRL, update only `crl.pem` in the existing Secrets Manager JSON value from your trusted provisioning environment, and run `./deploy`. Preserve the other fields. The script restarts OpenVPN and Caddy when VPN credentials change; this terminates all current VPN sessions, including the revoked device. Test that it cannot reconnect. A missing or expired CRL is an outage to repair, never a reason to disable revocation checks.
+
+### Connect from a Debian laptop
+
+On the laptop, point the installed OpenVPN CLI at the generated profile. Adjust the path if you saved it elsewhere.
+
+```sh
+sudo /usr/sbin/openvpn --config "$HOME/vpn_creds/laptop.ovpn"
+```
+
+If prompted, enter the passphrase for the laptop's private key. Wait for `Initialization Sequence Completed` and keep the terminal open. In a second terminal, run `ip route get 10.8.0.1` and check that the route uses the VPN tunnel interface with a `10.8.0.x` source address. Press `Ctrl+C` in the OpenVPN terminal to disconnect.
 
 ## Local user and MFA
 
