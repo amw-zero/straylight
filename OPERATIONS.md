@@ -205,7 +205,7 @@ device_name=laptop
 EASYRSA_CERT_EXPIRE=90 easyrsa build-client-full "$device_name"
 ```
 
-From the same directory containing `pki/` and `tls-crypt.key`, run the profile builder from the Straylight checkout. Replace `/path/to/straylight` with the checkout path and `vpn.example.net` with the name on the gateway certificate. For a [pre-DNS test](#test-openvpn-before-dns), use the gateway's Elastic IP for `--remote` and keep `--server-name` set to the certificate name.
+From the same directory containing `pki/` and `tls-crypt.key`, run the profile builder from the Straylight checkout. For an iPhone or iPad, use the [iOS generation command](#split-dns-on-mobile-clients) below. For a laptop, use this command. Replace `/path/to/straylight` with the checkout path and `vpn.example.net` with the name on the gateway certificate. For a [pre-DNS test](#test-openvpn-before-dns), use the gateway's Elastic IP for `--remote` and keep `--server-name` set to the certificate name.
 
 ```sh
 python3 /path/to/straylight/tools/build-client-profile.py "$device_name" \
@@ -214,7 +214,7 @@ python3 /path/to/straylight/tools/build-client-profile.py "$device_name" \
 
 The builder embeds the CA certificate, device certificate, device key, and shared `tls-crypt.key` in `<device_name>.ovpn`. Transfer that one file over a trusted channel and import it on the device. Store recovery copies encrypted. If the client key has a passphrase, OpenVPN still needs it to connect. Confirm the device can connect and appears in the OpenVPN status.
 
-After the VPN connects, configure and verify app DNS on the device using [Linux with NetworkManager](#split-dns-on-linux-with-networkmanager) or [Mobile clients](#split-dns-on-mobile-clients). If the device already has a valid profile, reuse it for this step.
+Configure and verify app DNS using [Linux with NetworkManager](#split-dns-on-linux-with-networkmanager) or [Mobile clients](#split-dns-on-mobile-clients).
 
 The gateway already trusts certificates issued by this CA, so enrolling a client requires no Secrets Manager update or gateway redeploy. If VPN ingress is limited by `vpn_test_client_cidr`, the device must connect from that allowed public IP.
 
@@ -278,9 +278,21 @@ If the app fails to resolve while connected, query `10.8.0.1` directly with `dig
 
 ### Split DNS on mobile clients
 
-On iOS, import the device's own `.ovpn` file into OpenVPN Connect. Check the negotiated TLS group as described in [Acceptance evidence](#acceptance-evidence).
+Use OpenVPN Connect for iOS 3.7.4 or later for hybrid TLS key exchange. Issue a device certificate as described in [Provisioning a New Client](#provisioning-a-new-client). From the same directory containing `pki/` and `tls-crypt.key`, use `--apps-domain` to generate an iOS profile. Use your device name and deployment domains. If the device already has a certificate and key, reuse them. Move the old `.ovpn` file aside before running the builder, which protects existing files from being overwritten.
 
-The current profile builder and gateway OpenVPN configuration do not supply mobile split DNS settings. [OpenVPN Connect supports per-domain DNS on iOS](https://openvpn.net/connect-docs/dns-servers-mobile-behavior/). A mobile configuration needs to resolve the app domain through `10.8.0.1` and leave other DNS queries on the device's normal resolver. Verify this on Wi-Fi and cellular, including that the app is unreachable after disconnecting. The public wildcard can make a browser test pass even when split DNS is inactive. Verify the DNS path on the device before relying on it. Validate other mobile clients separately.
+```sh
+python3 /path/to/straylight/tools/build-client-profile.py phone \
+  --remote vpn.example.net --server-name vpn.example.net \
+  --apps-domain apps.example.net
+```
+
+The generated profile sends app DNS queries to `10.8.0.1` and leaves other queries on the device's normal resolver. It uses OpenSSL's default TLS group list to avoid the `SSL_CTX_set1_groups failed` error in OpenVPN Connect 3.7.4. The gateway requires `X25519MLKEM768` for every connection. [iOS release notes](https://openvpn.net/connect-docs/ios-release-notes/) · [Split DNS on iOS](https://openvpn.net/connect-docs/dns-servers-mobile-behavior/)
+
+Transfer the profile over a trusted channel and import it using **Add → File** in OpenVPN Connect. If replacing an earlier import, disconnect and select the new import to reconnect. Enter the device key's passphrase when prompted.
+
+#### Verify the iOS connection
+
+If `vpn_test_client_cidr` is set, start on Wi-Fi whose public IPv4 matches that setting. Test cellular separately once its source IP is allowed. Verify the negotiated TLS group as described in [Acceptance evidence](#acceptance-evidence) and check that the iOS client log shows `10.8.0.1` and the app domain in its DNS settings. The public wildcard can make a browser test pass even when split DNS is inactive. In Safari, open the demo URL and an ordinary public site. Disconnect and confirm the demo becomes unreachable. Validate other mobile clients separately.
 
 ## Local user and MFA
 

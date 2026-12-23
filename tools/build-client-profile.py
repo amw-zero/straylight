@@ -10,6 +10,7 @@ def main():
     parser.add_argument("device_name", help="Device name passed to Easy-RSA")
     parser.add_argument("--remote", required=True, help="VPN hostname or Elastic IP")
     parser.add_argument("--server-name", required=True, help="Name on the VPN server certificate")
+    parser.add_argument("--apps-domain", help="Generate an iOS profile with split DNS for this app domain")
     args = parser.parse_args()
 
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", args.device_name):
@@ -17,6 +18,10 @@ def main():
     for value in (args.remote, args.server_name):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", value):
             parser.error("remote and server name must be hostnames or IPv4 addresses")
+    if args.apps_domain is not None:
+        label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        if len(args.apps_domain) > 253 or not re.fullmatch(rf"{label}(?:\.{label})+", args.apps_domain):
+            parser.error("--apps-domain must be a fully qualified domain name without a trailing dot")
 
     template = Path(__file__).resolve().parents[1] / "gateway/client.ovpn.example"
     credentials = {
@@ -38,6 +43,15 @@ def main():
             replacements[directive] = f"<{directive}>\n{contents}\n</{directive}>"
 
         lines = template.read_text(encoding="ascii").splitlines()
+        if args.apps_domain is not None:
+            # OpenVPN Connect 3.7.4 offers the hybrid group by default but
+            # can reject it when set explicitly. The gateway requires it.
+            lines = [line for line in lines if not line.startswith("tls-groups ")]
+            lines.extend([
+                "",
+                "dhcp-option DNS 10.8.0.1",
+                f"dhcp-option DOMAIN {args.apps_domain}",
+            ])
         profile = "\n".join(replacements.get(line.partition(" ")[0], line) for line in lines)
 
         # Publish the complete profile with private permissions and no overwrite.
