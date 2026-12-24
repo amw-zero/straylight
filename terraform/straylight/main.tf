@@ -88,10 +88,22 @@ resource "aws_instance" "application" {
   instance_type               = each.value.instance_type
   subnet_id                   = aws_subnet.private.id
   associate_public_ip_address = false
-  vpc_security_group_ids      = [aws_security_group.application[each.key].id]
-  key_name                    = var.ssh_public_key == null ? null : aws_key_pair.admin[0].key_name
-  user_data = each.value.user_data != null ? each.value.user_data : (
-    each.value.ami_id == null ? templatefile("${path.module}/../../app/demo.sh.tftpl", { port = each.value.port }) : null
+  vpc_security_group_ids = concat(
+    [aws_security_group.application[each.key].id],
+    each.value.container_port == null ? [] : [aws_security_group.app_artifact_client.id],
+  )
+  key_name             = var.ssh_public_key == null ? null : aws_key_pair.admin[0].key_name
+  iam_instance_profile = try(aws_iam_instance_profile.app_pull[each.key].name, null)
+  user_data = each.value.container_port != null ? templatefile("${path.module}/../../app/container.sh.tftpl", {
+    bucket         = aws_s3_bucket.app_artifacts.id
+    app            = each.key
+    region         = var.aws_region
+    host_port      = each.value.port
+    container_port = each.value.container_port
+    }) : (
+    each.value.user_data != null ? each.value.user_data : (
+      each.value.ami_id == null ? templatefile("${path.module}/../../app/demo.sh.tftpl", { port = each.value.port }) : null
+    )
   )
   user_data_replace_on_change = true
 

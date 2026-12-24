@@ -1,6 +1,6 @@
 # Operations
 
-This is an initial single-owner deployment. The gateway runs native OpenVPN, Caddy, and Authelia under systemd. Caddy uses IMDSv2 instance-role credentials for DNS-01. The same instance role can read exactly one Secrets Manager secret; application instances have no IAM role. SSM handles deployment and emergency administration. VPN addressing is fixed at `10.8.0.0/24`.
+This is an initial single-owner deployment. The gateway runs native OpenVPN, Caddy, and Authelia under systemd. Caddy uses IMDSv2 instance-role credentials for DNS-01. The same instance role can read exactly one Secrets Manager secret; container app hosts use read-only roles scoped to their release artifacts. SSM handles deployment and emergency administration. VPN addressing is fixed at `10.8.0.0/24`.
 
 ## Bootstrap Terraform state
 
@@ -70,7 +70,7 @@ Choose an AWS account and region and check that both CIDRs avoid your networks. 
 
 The default deployment creates two EC2 instances (`t3.micro` gateway with 1 GiB RAM and `t3.nano` demo with 512 MiB RAM), 28 GiB of encrypted gp3 root storage, one Elastic IP, two DNS records, networking, a gateway IAM role, and one Secrets Manager secret container. These are starting sizes for one owner and a minimal demo; measure memory and VPN throughput after deployment, and size real applications independently. No SSH key pair is needed by default. Check current regional EC2, public IPv4, EBS, Route 53, Secrets Manager, data-transfer, and CPU-credit prices before applying; retained volumes and any manual snapshots also cost money. Obtain approval for the exact saved plan and cost estimate before any live change, as required by [the architecture](ARCHITECTURE.md).
 
-At 730 hours/month in `us-east-1`, the base estimate is about **$18.20/month**: $7.59 gateway compute, $3.80 demo compute, $2.24 storage, $3.65 public IPv4, $0.50 for an existing standard hosted zone, and $0.40 for one secret. Domain registration, API/DNS queries, traffic, CPU-credit overages, and backups are additional. See [EC2 pricing](https://aws.amazon.com/ec2/instance-types/t3/), [EBS pricing](https://aws.amazon.com/ebs/pricing/), [IPv4 pricing](https://aws.amazon.com/vpc/pricing/), [DNS pricing](https://aws.amazon.com/route53/pricing/), and [secret pricing](https://aws.amazon.com/secrets-manager/pricing/).
+At 730 hours/month in `us-east-1`, the base estimate is about **$18.20/month**. It includes $7.59 gateway compute, $3.80 demo compute, $2.24 storage, $3.65 public IPv4, $0.50 for an existing standard hosted zone, and $0.40 for one secret. The S3 gateway endpoint has no hourly fee. Domain registration, API/DNS queries, artifact storage and requests, traffic, CPU-credit overages, and backups are additional. [EC2 pricing](https://aws.amazon.com/ec2/instance-types/t3/) · [EBS pricing](https://aws.amazon.com/ebs/pricing/) · [IPv4 pricing](https://aws.amazon.com/vpc/pricing/) · [DNS pricing](https://aws.amazon.com/route53/pricing/) · [Secrets Manager pricing](https://aws.amazon.com/secrets-manager/pricing/) · [S3 pricing](https://aws.amazon.com/s3/pricing/)
 
 For routine deployment, use the `straylight-operator` profile for the scoped operator. Both Terraform and AWS CLI honor `AWS_PROFILE`. Renew the browser sign-in when it expires, then verify the caller before deploying.
 
@@ -310,7 +310,59 @@ For initial enrollment and recovery, the single-owner setup writes identity-veri
 
 ## Application changes and updates
 
-Add an entry to `applications`, setting its prepared AMI, port, storage, and optional offline-compatible user data. Entries using the base AMI run the disposable demo unless custom user data is supplied; a custom AMI keeps its baked services. Plan/apply updates that app independently. Each app gets a separate security group allowing its HTTP port only from the gateway group. There is no application IAM role, secret access, or DNS-write access. Backends must not trust client-supplied identity headers through another ingress path. All apps under this cookie domain must be owner-trusted and implement their own CSRF protections.
+Each app gets a separate security group allowing its HTTP port only from the gateway group. Backends have no gateway secret or DNS-write access. Backends must not trust client-supplied identity headers through another ingress path. All apps under this cookie domain must be owner-trusted and implement their own CSRF protections.
+
+### Add a container app from its own repo
+
+The app repo owns its Dockerfile, tests, and versioned images. Straylight owns the private host, release delivery, DNS, and the authenticated route. The app should listen on all container interfaces and use its assigned HTTPS URL for redirects and absolute links. This procedure is for a stateless HTTP app. Arrange persistent storage and test its restore before deploying a stateful app. Updating the container discards its writable layer.
+
+1. For an existing installation, plan and apply the bootstrap IAM updates as `admin` using [Bootstrap Terraform state](#bootstrap-terraform-state). In `terraform/straylight/terraform.tfvars`, set `app_pull_permissions_boundary_arn` to the bootstrap output of the same name. Review `AWS_PROFILE=straylight-operator ./deploy --plan` and deploy the main stack to create the dedicated artifact bucket and its S3 gateway endpoint. The endpoint has no hourly fee. [S3 gateway endpoints](https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html)
+2. Read the bucket name with `AWS_PROFILE=straylight-operator terraform -chdir=terraform/straylight output -raw app_artifact_bucket`. For CI, give the app's publisher an identity that can write only to its own `apps/<name>/` prefix.
+3. From the app repo, build and test the image. Export it as an archive, upload it under its SHA-256 digest, and then publish that digest to `deploy.sha256`. Use the app name that you will add to Straylight Terraform.
+
+   ```bash
+   set -euo pipefail
+   export AWS_PROFILE=straylight-operator
+   region=us-east-1
+   app=notes
+   bucket=REPLACE_WITH_APP_ARTIFACT_BUCKET
+   image="straylight/$app:release"
+   work=$(mktemp -d)
+   trap 'rm -rf -- "$work"' EXIT
+   docker build --platform linux/amd64 --tag "$image" .
+   docker save "$image" | gzip -n > "$work/release.tar.gz"
+   read -r checksum _ < <(sha256sum "$work/release.tar.gz")
+   aws s3api put-object --region "$region" --bucket "$bucket" \
+     --key "apps/$app/releases/$checksum.tar.gz" --body "$work/release.tar.gz" \
+     --if-none-match '*' --query ETag
+   printf '%s\n' "$checksum" > "$work/deploy.sha256"
+   aws s3 cp --region "$region" "$work/deploy.sha256" "s3://$bucket/apps/$app/deploy.sha256"
+   ```
+
+   Run the snippet as a script. If the conditional upload reports that the object already exists, verify it matches the local archive before publishing its digest. The release pointer is published only after the archive is available. Record the release checksum with the app release so you can restore the pointer to that digest later.
+
+4. Select a pinned x86-64 host AMI with Docker, AWS CLI, systemd, and cloud-init already installed. One option is the standard Amazon ECS-optimized Amazon Linux 2023 AMI, which can run the Docker workload without an ECS cluster. Look up the current recommended ID with `aws ssm get-parameter --profile admin --region us-east-1 --name /aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id --query Parameter.Value --output text`. Pin the returned ID and use at least the AMI's root snapshot size. The instance has no internet route to install packages on boot. [AWS AMI lookup](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/retrieve-ecs-optimized_AMI.html)
+5. Add the app alongside the demo in `applications` in the Straylight `.tfvars` file. Use the app's container port for `container_port` and the desired port on the private host for `port`.
+
+   ```hcl
+   applications = {
+     demo = {}
+     notes = {
+       ami_id         = "ami-REPLACE_WITH_DOCKER_HOST_IMAGE"
+       instance_type  = "t3.micro"
+       volume_size    = 30
+       port           = 8080
+       container_port = 8080
+     }
+   }
+   ```
+6. Review `AWS_PROFILE=straylight-operator ./deploy --plan` and deploy. On the VPN, open the app URL and confirm that signing in through Authelia reaches the app. Verify the demo still works. Remove `demo` from the map in a separate apply once the new app is ready. Its root volume is retained.
+
+To release a new version, repeat the archive upload and digest publication. The host checks the release manifest every five minutes, verifies and loads the selected archive, and replaces the container if the digest changes. The app can briefly be unavailable during the restart. To roll back, publish the previous archive's SHA-256 digest to the same `deploy.sha256` object. Retain the archives you need for rollback. If the app fails to start, the host's journal for `straylight-app-update.service` and `docker logs straylight-app` are available through the optional administrative SSH path below.
+
+### Deploy an app from a prepared AMI
+
+Add an entry to `applications`, setting its prepared AMI, port, storage, and optional offline-compatible user data. Entries using the base AMI run the disposable demo unless custom user data is supplied. A custom AMI starts its preinstalled services. Plan/apply updates that app independently.
 
 User data is **initial bootstrap only**; Terraform deliberately ignores later changes to gateway user data so application changes do not replace or reboot the shared gateway. After adding/replacing an app, or changing gateway configuration/ACME settings, run:
 

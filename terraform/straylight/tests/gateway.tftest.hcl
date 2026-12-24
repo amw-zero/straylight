@@ -12,6 +12,12 @@ mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = { names = ["us-east-1a"] }
   }
+  mock_resource "aws_vpc" {
+    defaults = { owner_id = "123456789012" }
+  }
+  mock_resource "aws_s3_bucket" {
+    defaults = { arn = "arn:aws:s3:::straylight-app-123456789012-us-east-1" }
+  }
 }
 
 variables {
@@ -93,6 +99,50 @@ run "second_application" {
       strcontains(output.gateway_configuration["dnsmasq.conf"], "host-record=notes.apps.example.net,10.8.0.1")
     )
     error_message = "Adding an app must preserve private addressing and its independent settings."
+  }
+}
+
+run "private_container_app" {
+  command = apply
+
+  variables {
+    app_pull_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/straylight-app-pull-boundary"
+    applications = {
+      demo = {}
+      notes = {
+        ami_id         = "ami-container-host"
+        volume_size    = 30
+        port           = 8080
+        container_port = 3000
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_vpc_endpoint.app_artifacts.vpc_endpoint_type == "Gateway" &&
+      aws_vpc_endpoint.app_artifacts.route_table_ids == toset([aws_route_table.private.id]) &&
+      one(jsondecode(aws_vpc_endpoint.app_artifacts.policy).Statement).Resource == "${aws_s3_bucket.app_artifacts.arn}/apps/*" &&
+      one(jsondecode(aws_vpc_endpoint.app_artifacts.policy).Statement).Action == "s3:GetObject" &&
+      aws_vpc_security_group_egress_rule.app_artifacts.prefix_list_id == aws_vpc_endpoint.app_artifacts.prefix_list_id &&
+      aws_vpc_security_group_egress_rule.app_artifacts.to_port == 443 &&
+      aws_s3_bucket_public_access_block.app_artifacts.block_public_acls &&
+      aws_s3_bucket_public_access_block.app_artifacts.ignore_public_acls &&
+      aws_s3_bucket_public_access_block.app_artifacts.block_public_policy &&
+      aws_s3_bucket_public_access_block.app_artifacts.restrict_public_buckets
+    )
+    error_message = "The app host must download releases through the restricted S3 gateway endpoint."
+  }
+
+  assert {
+    condition = (
+      !contains(aws_instance.application["demo"].vpc_security_group_ids, aws_security_group.app_artifact_client.id) &&
+      contains(aws_instance.application["notes"].vpc_security_group_ids, aws_security_group.app_artifact_client.id) &&
+      aws_instance.application["notes"].iam_instance_profile == aws_iam_instance_profile.app_pull["notes"].name &&
+      one(jsondecode(aws_iam_role_policy.app_pull["notes"].policy).Statement).Resource == "${aws_s3_bucket.app_artifacts.arn}/apps/notes/*" &&
+      one(jsondecode(aws_iam_role_policy.app_pull["notes"].policy).Statement).Condition.StringEquals["aws:SourceVpce"] == aws_vpc_endpoint.app_artifacts.id
+    )
+    error_message = "Only the container app should have a role and network access to its own release prefix."
   }
 }
 

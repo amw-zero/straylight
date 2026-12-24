@@ -80,7 +80,17 @@ Gateway security group: public inbound UDP 1194 only. No public SSH, HTTP, HTTPS
 
 Application security group: allow the application's HTTP port only from the gateway security group; no broad VPC CIDR ingress. If SSH is necessary, allow it from the gateway security group and use SSH ProxyJump with private keys held on the administrator's device. No forwarded VPN route to backends. Disable unnecessary app-to-app ingress. Restrict egress as practical without breaking updates, time sync, DNS or intended application functionality.
 
-For private instances, do not assume outbound internet access. Start with artifacts and packages prepared on an internet-connected machine and transferred through the administrative jump host (including offline AMI/image updates if practical). Document a reproducible updates/deployment mechanism before production. If routine outbound connectivity is necessary, propose the smallest approved egress design and cost; do not enable general forwarding or add a NAT service by default.
+### Container release delivery
+
+Each app has its own repo for source, tests, and its Docker build. The Straylight stack owns the private compute, network policy, DNS, and authenticated Caddy route. App releases update containers on an existing Docker host. The base AMI supplies the runtime and is reused across app releases.
+
+The publisher uploads a compressed Docker image archive to a dedicated S3 artifact bucket. The object's name contains its SHA-256 digest, and the publisher uses a conditional upload to prevent overwriting that key. The publisher then updates a small per-app release manifest containing that digest. The host reads the manifest, downloads the selected archive, verifies its checksum, and loads it before switching containers. Rollback selects a retained digest in the manifest. Keep the digest in each release record so rollback works without S3 object versioning. Application data requires its own persistent storage and recovery plan.
+
+The artifact bucket blocks public access and uses encryption at rest. It is separate from the Terraform state bucket. App hosts reach it over an S3 gateway endpoint on the private route table and use read-only instance roles scoped to their own app prefix. Publisher permissions are scoped to the app artifacts. The private subnet has no default internet route.
+
+The S3 gateway endpoint has no hourly charge. Full archives require more disk space and transfer per release than layer-based pulls. Scanning and release validation belong in the app pipeline. Revisit registry-based delivery if release frequency or image size makes archive delivery cumbersome. [S3 gateway endpoints](https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html) · [Docker image archives](https://docs.docker.com/reference/cli/docker/image/save/)
+
+Prepare base AMIs and app build artifacts on an internet-connected build machine. The administrative jump host can support manual recovery or updates for hosts that use prepared AMIs. Review the scope and cost of any additional outbound access before enabling it.
 
 ### Split DNS
 

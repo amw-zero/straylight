@@ -17,7 +17,10 @@ gateway_artifact_bucket = "REPLACE_WITH_BOOTSTRAP_BUCKET"
 # Optional for backend SSH maintenance; deployment itself needs no SSH key.
 # ssh_public_key = "ssh-ed25519 YOUR_PUBLIC_KEY"
 
+# Set the bootstrap boundary when deploying container apps with the scoped operator.
+# app_pull_permissions_boundary_arn = "arn:aws:iam::ACCOUNT_ID:policy/straylight-app-pull-boundary"
+
 # applications = {
 #   demo = {}
-#   notes = { ami_id = "ami-PREPARED_OFFLINE_APP", port = 8080 }
+#   notes = { ami_id = "ami-DOCKER_HOST", port = 8080, container_port = 8080, instance_type = "t3.micro", volume_size = 30 }
 # }
