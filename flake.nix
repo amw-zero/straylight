@@ -25,9 +25,12 @@
       devShells.${system}.default = pkgs.mkShell {
         packages = [
           pkgs.awscli2
+          pkgs.cargo
           pkgs.gh
           (pkgs.python3.withPackages (pythonPackages: with pythonPackages; [ argon2-cffi awscrt boto3 ]))
           pkgs.ssm-session-manager-plugin
+          pkgs.rustc
+          pkgs.rustfmt
           terraform
         ];
       };

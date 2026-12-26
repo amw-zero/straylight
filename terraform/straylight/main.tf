@@ -45,6 +45,20 @@ locals {
         })
       }
     ) : {},
+    length(local.https_proxy_apps) == 0 ? {} : {
+      "firewall.nft" = replace(local.vpn_service_files["firewall.nft"], "        udp dport 1194 accept", join("\n", [
+        "        udp dport 1194 accept",
+        "        ip saddr ${aws_subnet.private.cidr_block} tcp dport ${local.https_proxy_port} accept",
+      ]))
+      "app-proxy.conf" = templatefile("${path.module}/../../gateway/app-proxy.conf.tftpl", {
+        address = aws_instance.gateway.private_ip
+        port    = local.https_proxy_port
+        apps = { for name, app in local.https_proxy_apps : name => {
+          address = aws_instance.application[name].private_ip
+          hosts   = app.https_egress_hosts
+        } }
+      })
+    },
     var.hosted_zone_id == null ? {} : merge(
       local.https_service_files,
       {
@@ -100,6 +114,9 @@ resource "aws_instance" "application" {
     region         = var.aws_region
     host_port      = each.value.port
     container_port = each.value.container_port
+    data_owner_uid = each.value.data_owner_uid
+    origin         = local.domain == null ? null : "https://${each.key}.apps.${local.domain}"
+    https_proxy    = contains(keys(local.https_proxy_apps), each.key) ? "http://${aws_instance.gateway.private_ip}:${local.https_proxy_port}" : null
     }) : (
     each.value.user_data != null ? each.value.user_data : (
       each.value.ami_id == null ? templatefile("${path.module}/../../app/demo.sh.tftpl", { port = each.value.port }) : null
@@ -130,7 +147,7 @@ resource "aws_instance" "gateway" {
   instance_type               = var.gateway_instance_type
   subnet_id                   = aws_subnet.public.id
   associate_public_ip_address = true
-  vpc_security_group_ids      = [aws_security_group.gateway.id]
+  vpc_security_group_ids      = concat([aws_security_group.gateway.id], aws_security_group.app_https_proxy[*].id)
   key_name                    = var.ssh_public_key == null ? null : aws_key_pair.admin[0].key_name
   iam_instance_profile        = aws_iam_instance_profile.gateway.name
   user_data_base64 = base64gzip(join("\n", concat([

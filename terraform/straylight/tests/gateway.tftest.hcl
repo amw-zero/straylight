@@ -146,6 +146,56 @@ run "private_container_app" {
   }
 }
 
+run "container_app_with_plaid" {
+  command = apply
+
+  variables {
+    applications = {
+      demo = {}
+      accounts-dash = {
+        ami_id             = "ami-container-host"
+        container_port     = 4000
+        data_owner_uid     = 1000
+        https_egress_hosts = ["sandbox.plaid.com"]
+      }
+    }
+  }
+
+  override_resource {
+    target = aws_instance.gateway
+    values = { private_ip = "10.42.0.10" }
+  }
+
+  override_resource {
+    target = aws_instance.application["accounts-dash"]
+    values = { private_ip = "10.42.1.10" }
+  }
+
+  assert {
+    condition = (
+      length(aws_route_table.private.route) == 0 &&
+      length(aws_security_group.application["demo"].egress) == 0 &&
+      one(aws_security_group.application["accounts-dash"].egress).security_groups == toset([aws_security_group.gateway.id]) &&
+      one(aws_security_group.application["accounts-dash"].egress).to_port == 3128 &&
+      one(aws_security_group.app_https_proxy[0].ingress).security_groups == toset([aws_security_group.application["accounts-dash"].id]) &&
+      try(length(one(aws_security_group.app_https_proxy[0].ingress).cidr_blocks), 0) == 0 &&
+      contains(aws_instance.gateway.vpc_security_group_ids, aws_security_group.app_https_proxy[0].id)
+    )
+    error_message = "Only the opted-in backend may reach the proxy, with no default route in the app subnet."
+  }
+
+  assert {
+    condition = (
+      strcontains(output.gateway_configuration["app-proxy.conf"], "http_port ${aws_instance.gateway.private_ip}:3128") &&
+      strcontains(output.gateway_configuration["app-proxy.conf"], "acl src_accounts-dash src 10.42.1.10/32") &&
+      strcontains(output.gateway_configuration["app-proxy.conf"], "acl dst_accounts-dash dstdomain -n sandbox.plaid.com") &&
+      strcontains(aws_instance.application["accounts-dash"].user_data, "HTTPS_PROXY=http://${aws_instance.gateway.private_ip}:3128") &&
+      strcontains(aws_instance.application["accounts-dash"].user_data, "/var/lib/straylight/app-data,target=/data")
+    )
+    error_message = "The opted-in app must use its own destination allowlist and its root-disk data directory."
+  }
+}
+
 run "gateway_before_dns" {
   command = apply
   variables {

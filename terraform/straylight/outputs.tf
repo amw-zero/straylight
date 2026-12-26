@@ -19,6 +19,17 @@ output "applications" {
   } }
 }
 
+output "app_network" {
+  description = "Shared network identifiers and app DNS suffix for Straylight contexts."
+  value = {
+    account_id                = aws_vpc.main.owner_id
+    vpc_id                    = aws_vpc.main.id
+    private_subnet_id         = aws_subnet.private.id
+    gateway_security_group_id = aws_security_group.gateway.id
+    app_domain                = local.domain == null ? null : "apps.${local.domain}"
+  }
+}
+
 output "gateway_volume_id" {
   value = aws_instance.gateway.root_block_device[0].volume_id
 }

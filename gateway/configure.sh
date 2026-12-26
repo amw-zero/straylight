@@ -47,6 +47,28 @@ update_file() {
   mv -f "$target.next" "$target"
 }
 
+if [ -f app-proxy.conf ]; then
+  if [ ! -x /usr/sbin/squid ]; then
+    systemctl mask squid.service
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o Acquire::Retries=5 update
+    apt-get -o DPkg::Lock::Timeout=60 -o Acquire::Retries=5 install -y --no-install-recommends squid
+  fi
+  /usr/sbin/squid -k parse -f "$PWD/app-proxy.conf"
+  changed=false
+  update_file app-proxy.conf /etc/squid/squid.conf 644 root
+  touch /etc/straylight/app-proxy-managed
+  systemctl unmask squid.service
+  systemctl enable squid.service
+  if "$changed"; then
+    systemctl restart squid.service
+  else
+    systemctl start squid.service
+  fi
+elif [ -f /etc/straylight/app-proxy-managed ]; then
+  systemctl disable --now squid.service
+fi
+
 changed=$vpn_secret_changed
 update_file openvpn.conf /etc/openvpn/server/server.conf 600 root
 update_file openvpn.service /etc/systemd/system/straylight-openvpn.service 644 root

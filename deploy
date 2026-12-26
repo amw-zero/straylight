@@ -81,6 +81,7 @@ def wait_for_command(aws, command_id, instance):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true", help="show the infrastructure plan without applying")
+    parser.add_argument("--terraform-var", action="append", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
     for command in (["terraform"] if args.plan else ["terraform", "aws"]):
         if not shutil.which(command):
@@ -92,7 +93,7 @@ def main():
     terraform("validate")
     with tempfile.TemporaryDirectory(prefix="straylight-deploy-") as directory:
         plan = Path(directory) / "gateway.tfplan"
-        terraform("plan", "-input=false", f"-out={plan}")
+        terraform("plan", "-input=false", f"-out={plan}", *[f"-var={value}" for value in args.terraform_var])
         if args.plan:
             print("Plan only; nothing was applied.")
             return

@@ -80,6 +80,8 @@ Gateway security group: public inbound UDP 1194 only. No public SSH, HTTP, HTTPS
 
 Application security group: allow the application's HTTP port only from the gateway security group; no broad VPC CIDR ingress. If SSH is necessary, allow it from the gateway security group and use SSH ProxyJump with private keys held on the administrator's device. No forwarded VPN route to backends. Disable unnecessary app-to-app ingress. Restrict egress as practical without breaking updates, time sync, DNS or intended application functionality.
 
+Container apps that call external APIs can opt into the gateway's private HTTPS CONNECT proxy. Security groups grant access per application, and Squid allows each app's private IP to CONNECT only to its configured destination names on TCP 443. The app validates the upstream TLS connection end to end. The private route table has no internet default route. Accounts Dash uses this path to reach Plaid Sandbox and keeps SQLite in a bind-mounted directory on its encrypted EC2 root volume.
+
 ### Container release delivery
 
 Each app has its own repo for source, tests, and its Docker build. The Straylight stack owns the private compute, network policy, DNS, and authenticated Caddy route. App releases update containers on an existing Docker host. The base AMI supplies the runtime and is reused across app releases.

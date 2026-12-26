@@ -394,9 +394,15 @@ resource "aws_iam_policy" "straylight_deployment_ec2" {
         Condition = { StringEquals = local.project_tag }
       },
       {
+        Effect    = "Allow"
+        Action    = "ec2:ModifyNetworkInterfaceAttribute"
+        Resource  = "${local.deployment_ec2_arn}:security-group/*"
+        Condition = { StringEquals = local.project_tag }
+      },
+      {
         # EC2 creates the primary network interface without the instance's tags.
         Effect   = "Allow"
-        Action   = ["ec2:AssociateAddress", "ec2:DisassociateAddress"]
+        Action   = ["ec2:AssociateAddress", "ec2:DisassociateAddress", "ec2:ModifyNetworkInterfaceAttribute"]
         Resource = "${local.deployment_ec2_arn}:network-interface/*"
       },
     ]

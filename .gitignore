@@ -13,3 +13,4 @@ crash.log
 *.key
 *.pem
 __pycache__/
+/cli/target/

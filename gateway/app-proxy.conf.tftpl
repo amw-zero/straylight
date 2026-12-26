@@ -1,0 +1,15 @@
+http_port ${address}:${port}
+visible_hostname straylight-app-proxy
+acl CONNECT method CONNECT
+acl HTTPS port 443
+acl private_destination dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 ::/128 ::1/128 fc00::/7 fe80::/10
+http_access deny !CONNECT
+http_access deny !HTTPS
+%{ for name, app in apps ~}
+acl src_${name} src ${app.address}/32
+acl dst_${name} dstdomain -n ${join(" ", sort(tolist(app.hosts)))}
+http_access allow src_${name} dst_${name} !private_destination
+%{ endfor ~}
+http_access deny all
+cache deny all
+access_log none

@@ -13,6 +13,28 @@ previous=straylight-app-previous
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
+options=()
+environment=/etc/straylight/app.env
+environment_version=none
+if [[ -e "$environment" || -L "$environment" ]]; then
+  if [[ -L "$environment" || ! -f "$environment" || "$(stat -c '%u:%a' "$environment")" != 0:600 ]]; then
+    echo "App environment file must be a regular root-owned file with mode 0600" >&2
+    exit 1
+  fi
+  environment_version=$(stat -c '%y' "$environment")
+  options+=(--env-file "$environment")
+fi
+%{ if data_owner_uid != null ~}
+install -d -o '${data_owner_uid}' -g root -m 0700 /var/lib/straylight/app-data
+options+=(--mount type=bind,source=/var/lib/straylight/app-data,target=/data)
+%{ endif ~}
+%{ if origin != null ~}
+options+=(--env 'APP_ORIGIN=${origin}')
+%{ endif ~}
+%{ if https_proxy != null ~}
+options+=(--env 'HTTPS_PROXY=${https_proxy}')
+%{ endif ~}
+
 # Recover the previous container if an earlier update stopped after renaming it.
 if docker container inspect "$previous" >/dev/null 2>&1; then
   if docker container inspect "$container" >/dev/null 2>&1; then
@@ -34,7 +56,8 @@ old_image_id=
 if docker container inspect "$container" >/dev/null 2>&1; then
   old_image_id=$(docker container inspect --format '{{.Image}}' "$container")
   current_release=$(docker container inspect --format '{{index .Config.Labels "com.straylight.release"}}' "$container")
-  if [[ "$current_release" == "$checksum" ]]; then
+  current_environment=$(docker container inspect --format '{{index .Config.Labels "com.straylight.environment"}}' "$container")
+  if [[ "$current_release" == "$checksum" && "$current_environment" == "$environment_version" ]]; then
     if [[ "$(docker container inspect --format '{{.State.Running}}' "$container")" != true ]]; then
       docker start "$container"
     fi
@@ -50,7 +73,8 @@ import json
 import sys
 
 manifest = json.load(sys.stdin)
-if len(manifest) != 1 or manifest[0].get("RepoTags") != [sys.argv[1]]:
+image = sys.argv[1]
+if len(manifest) != 1 or manifest[0].get("RepoTags") not in ([image], ["docker.io/" + image]):
     sys.exit("Release archive must contain the expected app image and tag.")
 ' "$image"
 docker load --input "$archive"
@@ -64,6 +88,8 @@ fi
 if docker run --detach --pull never --name "$container" --restart unless-stopped \
     --publish '${host_port}:${container_port}' \
     --label "com.straylight.release=$checksum" \
+    --label "com.straylight.environment=$environment_version" \
+    "$${options[@]}" \
     --log-opt max-size=10m --log-opt max-file=3 "$image_id"; then
   if docker container inspect "$previous" >/dev/null 2>&1; then
     docker rm "$previous"

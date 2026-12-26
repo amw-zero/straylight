@@ -2,6 +2,11 @@ data "aws_availability_zones" "available" {
   state = "available"
 }
 
+locals {
+  https_proxy_port = 3128
+  https_proxy_apps = { for name, app in var.applications : name => app if length(app.https_egress_hosts) > 0 }
+}
+
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
@@ -92,7 +97,18 @@ resource "aws_security_group" "application" {
   name_prefix = "${var.name}-${each.key}-"
   description = "Application HTTP and optional administrative SSH from the gateway only."
   vpc_id      = aws_vpc.main.id
-  egress      = []
+
+  egress = contains(keys(local.https_proxy_apps), each.key) ? [{
+    protocol         = "tcp"
+    from_port        = local.https_proxy_port
+    to_port          = local.https_proxy_port
+    security_groups  = [aws_security_group.gateway.id]
+    cidr_blocks      = []
+    ipv6_cidr_blocks = []
+    prefix_list_ids  = []
+    self             = false
+    description      = "Gateway HTTPS CONNECT proxy."
+  }] : []
 
   dynamic "ingress" {
     for_each = toset(var.ssh_public_key == null ? [each.value.port] : [22, each.value.port])
@@ -101,6 +117,28 @@ resource "aws_security_group" "application" {
       from_port       = ingress.value
       to_port         = ingress.value
       security_groups = [aws_security_group.gateway.id]
+    }
+  }
+}
+
+resource "aws_security_group" "app_https_proxy" {
+  count = length(local.https_proxy_apps) == 0 ? 0 : 1
+
+  name_prefix = "${var.name}-app-https-proxy-"
+  description = "HTTPS proxy ingress from explicitly enabled applications."
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    protocol        = "tcp"
+    from_port       = local.https_proxy_port
+    to_port         = local.https_proxy_port
+    security_groups = [for name in keys(local.https_proxy_apps) : aws_security_group.application[name].id]
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.vpn_enabled
+      error_message = "Enable the gateway configuration (VPN or public hosted zone) before enabling application HTTPS proxy access."
     }
   }
 }
