@@ -1,0 +1,4 @@
+# Straylight roadmap
+
+- [ ] **Define a backup and restore strategy for Straylight.** Inventory application databases, gateway state, and the keys needed for recovery. Include Personal Finance PostgreSQL, Accounts Dash SQLite and its token encryption key, and Authelia state. Decide how much data loss and downtime are acceptable, where encrypted copies should live, how long to retain them, and how to detect failed backups. Compare database dumps and EBS snapshots, then test restoring into an isolated environment.
+- [ ] **Preserve Personal Finance PostgreSQL data across deploys.** Mount a separate encrypted gp3 data volume whose lifecycle is independent of the app container and EC2 instance. A replacement host should mount the existing volume and stop startup if the mount fails. Verify persistence through a routine deploy and a host replacement. Track backups separately from volume retention.

@@ -48,6 +48,41 @@ elif name == "aws":
     if "sts" in args:
         print(os.environ.get("TEST_AWS_ACCOUNT", "123456789012"))
         sys.exit(0)
+    if "secretsmanager" in args:
+        action = args[args.index("secretsmanager") + 1]
+        arn = args[args.index("--secret-id") + 1]
+        fixture = work / "secret.json"
+        state = json.loads(fixture.read_text()) if fixture.exists() else {
+            "current": "a" * 32, "values": {}, "staged": {}
+        }
+        if action == "describe-secret":
+            versions = {state["current"]: ["AWSCURRENT"]} if state["current"] else {}
+            print(json.dumps({"ARN": arn, "VersionIdsToStages": versions}))
+        elif action == "get-secret-value":
+            assert args[args.index("--version-id") + 1] == state["current"]
+            print(json.dumps({"VersionId": state["current"], "SecretString": json.dumps(state["values"])}))
+        elif action == "put-secret-value":
+            assert args[args.index("--secret-string") + 1] == "file:///dev/stdin"
+            version = args[args.index("--client-request-token") + 1]
+            state["staged"][version] = json.load(sys.stdin)
+            if state["current"] is None:
+                state["current"] = version
+                state["values"] = state["staged"][version]
+            print(json.dumps({"VersionId": version}))
+        elif action == "update-secret-version-stage":
+            stage = args[args.index("--version-stage") + 1]
+            if stage == "AWSCURRENT":
+                previous = args[args.index("--remove-from-version-id") + 1] if "--remove-from-version-id" in args else None
+                assert previous == state["current"]
+                version = args[args.index("--move-to-version-id") + 1]
+                state["current"] = version
+                state["values"] = state["staged"][version]
+            else:
+                del state["staged"][args[args.index("--remove-from-version-id") + 1]]
+        else:
+            sys.exit("unexpected secret action")
+        fixture.write_text(json.dumps(state))
+        sys.exit(0)
     action = args[args.index("s3api") + 1]
     key = args[args.index("--key") + 1]
     path = work / key
@@ -64,7 +99,10 @@ elif name == "aws":
             sys.exit("NotFound")
         print(json.dumps({"ETag": '"' + hashlib.md5(path.read_bytes()).hexdigest() + '"'}))
     elif action == "get-object":
+        if not path.exists():
+            sys.exit("(NoSuchKey)")
         Path(args[-1]).write_bytes(path.read_bytes())
+        print(json.dumps({"ETag": '"' + hashlib.md5(path.read_bytes()).hexdigest() + '"'}))
 elif name == "terraform" and args == ["output", "-json"]:
     if Path.cwd().name == "bootstrap":
         print(json.dumps({
@@ -75,6 +113,12 @@ elif name == "terraform" and args == ["output", "-json"]:
     else:
         print(json.dumps({
             "app_artifact_bucket": {"value": "straylight-app-123456789012-us-east-1"},
+            "app_secret_arns": {"value": {"accounts-dash": "arn:aws:secretsmanager:us-east-1:123456789012:secret:straylight/apps/accounts-dash-abcdef"}},
+            "app_secret_inputs": {"value": {"accounts-dash": {
+                "keys": ["PLAID_ENV", "PLAID_CLIENT_ID", "PLAID_SECRET", "TOKEN_ENCRYPTION_KEY"],
+                "constants": {"PLAID_ENV": "sandbox"},
+                "generated": ["TOKEN_ENCRYPTION_KEY"]
+            }}},
             "deployment": {"value": {"region": "us-east-1", "secret_arn": "do-not-cache"}},
         }))
 "#;
@@ -190,6 +234,119 @@ fn uploads_and_promotes_without_touching_infrastructure() {
     assert!(calls.contains("--expected-bucket-owner"));
     assert!(calls.contains("--if-match"));
     assert!(!calls.contains("terraform"));
+}
+
+#[test]
+fn managed_secret_sync_migrates_legacy_pointer_and_promote_keeps_version() {
+    let work = Workspace::new();
+    let infrastructure = work.infrastructure();
+    work.checked(&[
+        "context",
+        "add",
+        "home",
+        "--account",
+        ACCOUNT,
+        "--infra-dir",
+        infrastructure.to_str().unwrap(),
+    ]);
+    fs::write(
+        infrastructure.join("terraform/straylight/backend.s3.tfbackend"),
+        "bucket = \"straylight-tfstate-test\"\nregion = \"us-east-1\"\n",
+    )
+    .unwrap();
+    work.checked(&["context", "refresh"]);
+    let prefix = work.path().join("apps/accounts-dash");
+    fs::create_dir_all(prefix.join("releases")).unwrap();
+    let original = "b".repeat(64);
+    let replacement = "c".repeat(64);
+    for digest in [&original, &replacement] {
+        fs::write(prefix.join(format!("releases/{digest}.tar.gz")), "").unwrap();
+    }
+    fs::write(prefix.join("deploy.sha256"), &original).unwrap();
+
+    let manifest = || -> serde_json::Value {
+        serde_json::from_slice(&fs::read(prefix.join("deploy.json")).unwrap()).unwrap()
+    };
+    work.checked(&["app", "secrets", "sync", "--app", "accounts-dash"]);
+    assert_eq!(manifest()["image_digest"], original);
+    assert_eq!(manifest()["secret_version"], "a".repeat(32));
+
+    work.checked(&[
+        "app",
+        "promote",
+        "--app",
+        "accounts-dash",
+        "--digest",
+        &replacement,
+    ]);
+    assert_eq!(manifest()["image_digest"], replacement);
+    assert_eq!(manifest()["secret_version"], "a".repeat(32));
+    assert_eq!(
+        fs::read_to_string(prefix.join("deploy.sha256")).unwrap(),
+        original
+    );
+    assert!(!work.calls().contains("get-secret-value"));
+}
+
+#[test]
+fn setting_plaid_credentials_preserves_the_key_and_keeps_values_out_of_arguments() {
+    let work = Workspace::new();
+    let infrastructure = work.infrastructure();
+    work.checked(&[
+        "context",
+        "add",
+        "home",
+        "--account",
+        ACCOUNT,
+        "--infra-dir",
+        infrastructure.to_str().unwrap(),
+    ]);
+    fs::write(
+        infrastructure.join("terraform/straylight/backend.s3.tfbackend"),
+        "bucket = \"straylight-tfstate-test\"\nregion = \"us-east-1\"\n",
+    )
+    .unwrap();
+    work.checked(&["context", "refresh"]);
+    let fixture = work.path().join("secret.json");
+    fs::write(&fixture, r#"{"current":null,"values":{},"staged":{}}"#).unwrap();
+    let prompt = work.path().join("bin/python3");
+    fs::write(
+        &prompt,
+        r#"#!/bin/sh
+case "$1" in
+    -W) printf '%s' "$TEST_PLAID_VALUE" ;;
+    *) exec /usr/bin/python3 "$@" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&prompt, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let set = |value| {
+        let result = work
+            .command(&["app", "secrets", "set", "--app", "accounts-dash"])
+            .env("TEST_PLAID_VALUE", value)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(!String::from_utf8_lossy(&result.stdout).contains(value));
+        assert!(!String::from_utf8_lossy(&result.stderr).contains(value));
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&fixture).unwrap()).unwrap()
+    };
+
+    let initial = set("initial-fixture-value");
+    let updated = set("updated-fixture-value");
+    assert_eq!(updated["values"]["PLAID_SECRET"], "updated-fixture-value");
+    let key = initial["values"]["TOKEN_ENCRYPTION_KEY"].as_str().unwrap();
+    assert_eq!(key.len(), 64);
+    assert_eq!(updated["values"]["TOKEN_ENCRYPTION_KEY"], key);
+    assert_eq!(set("updated-fixture-value")["current"], updated["current"]);
+    assert!(!work.calls().contains("fixture-value"));
+    assert!(!work.calls().contains(key));
 }
 
 #[test]

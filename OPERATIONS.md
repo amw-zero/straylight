@@ -6,6 +6,8 @@ This is an initial single-owner deployment. The gateway runs native OpenVPN, Cad
 
 From the Straylight checkout, enter `./startdev` and install the Rust CLI with `cargo install --path cli --locked`. Add `$HOME/.cargo/bin` to your PATH. The Nix shell supplies Rust, Terraform, and an AWS CLI with browser-login support. App checks and uploads use Docker by default. For a local Podman installation, pass `--engine podman` to `straylight app check` and `straylight app upload`.
 
+The development shell includes Podman. If the machine has no Podman image policy, the shell supplies the local-image export policy defined in `flake.nix`. The fallback permits local image exports and rejects registry pulls. Podman honors an existing user or system policy or an explicit `CONTAINERS_POLICY_JSON` setting. [Podman image policy](https://github.com/podman-container-tools/container-libs/blob/main/image/docs/containers-policy.json.5.md)
+
 Register a context for each installation. Use the checkout with its local bootstrap state. Use separate checkouts for separate installations. The CLI can discover the AWS account from the bootstrap profile, or you can provide `--account` explicitly.
 
 ```sh
@@ -372,6 +374,14 @@ The app repo owns its Dockerfile, tests, and versioned images. Straylight owns t
 
 To release a new version, repeat the archive upload and digest publication. The host checks the release manifest every five minutes, verifies and loads the selected archive, and replaces the container if the digest changes. The app can briefly be unavailable during the restart. To roll back, publish the previous archive's SHA-256 digest to the same `deploy.sha256` object. Retain the archives you need for rollback. If the app fails to start, the host's journal for `straylight-app-update.service` and `docker logs straylight-app` are available through the optional administrative SSH path below.
 
+### Run an app with a separate data volume
+
+Set `data_volume_size` to the desired gp3 size in GiB and set `data_owner_uid` to the UID that owns the data. The gateway stack creates an encrypted EBS volume in the app subnet's Availability Zone, mounts it on the app host, and bind-mounts it into the container at `/data`. The host requires the expected volume before running the app. Existing filesystems are reused. Terraform protects the volume from planned destruction and detaches it from the stopped host before attaching it to its replacement.
+
+Personal Finance uses 10 GiB for PostgreSQL at `/data/postgres`. Rails connects over a local Unix socket, and the Straylight VPN and authentication route reaches only its web server. Apply the bootstrap IAM update before the gateway stack. After applying, initialize `straylight app secrets set --app personal-finance` to generate its Rails signing key, then promote the app image. Keep the PostgreSQL major version stable across image releases until a database upgrade is planned.
+
+Check that a test record survives an image redeploy and a replacement host attaching the same volume. See [the roadmap](ROADMAP.md) for the separate backup and restore work.
+
 ### Run Accounts Dash with Plaid Sandbox
 
 Add this entry inside `applications`. Use the pinned Docker-host AMI from the previous section, and confirm its root snapshot fits the requested volume size.
@@ -385,6 +395,10 @@ accounts-dash = {
   container_port     = 4000
   data_owner_uid     = 1000
   https_egress_hosts = ["sandbox.plaid.com"]
+  secrets            = true
+  secret_env         = ["PLAID_ENV", "PLAID_CLIENT_ID", "PLAID_SECRET", "TOKEN_ENCRYPTION_KEY"]
+  secret_constants   = { PLAID_ENV = "sandbox" }
+  secret_generated   = ["TOKEN_ENCRYPTION_KEY"]
 }
 ```
 
@@ -392,16 +406,20 @@ The installer bind-mounts `/var/lib/straylight/app-data` from the host's encrypt
 
 On the gateway, deployment configures a private Squid listener with a separate destination allowlist per app. Only opted-in app security groups can connect. Accounts Dash sends its HTTPS requests through the listener, which permits CONNECT to `sandbox.plaid.com:443`. The app subnet keeps its existing private routes. [Plaid API environments and TLS](https://plaid.com/docs/api/)
 
-For the Plaid API test, use the optional administrative SSH path through the VPN described below. On the Accounts Dash host, create `/etc/straylight` as root with mode `0700` and install `/etc/straylight/app.env` as root with mode `0600`. Enter the following values with a root-only editor. Keep them out of Terraform, release images, and shell history.
+Apply the bootstrap IAM update first. Review and apply the gateway plan, then refresh the CLI context. Enabling managed secrets changes the application's first-boot script and replaces an existing host. Arrange recovery from the retained disk before replacing a host with data.
 
-```dotenv
-PLAID_ENV=sandbox
-PLAID_CLIENT_ID=your_client_id
-PLAID_SECRET=your_sandbox_secret
-TOKEN_ENCRYPTION_KEY=your_64_hex_character_key
+From an interactive terminal in the Straylight development shell, use the context's bootstrap profile for Secrets Manager and its release profile for S3.
+
+```bash
+straylight context refresh
+straylight app secrets set --app accounts-dash
 ```
 
-Generate the encryption key once with `openssl rand -hex 32` in a trusted session. Preserve it with the database because it decrypts stored Plaid access tokens. Run `sudo systemctl start straylight-app-update.service` after adding or updating the env file. The updater applies it when it recreates the container.
+The command prompts for the Plaid Sandbox credentials and creates the token encryption key at initialization. It preserves that key when updating credentials. Keep the key with the database backup so linked-account tokens remain readable after a restore. Secrets Manager holds the values, and the S3 deployment manifest holds the image digest and secret version ID. The host fetches the pinned version over the gateway's HTTPS proxy when it creates the container. Docker retains environment values in its metadata, where administrators with Docker access can read them.
+
+If an image was already promoted, the first secret publication carries forward its digest. Otherwise, promote an image after setting the secret. Allow one release-check interval for startup. Use `straylight app secrets sync --app accounts-dash` after changing values in the AWS console or if the secret write succeeded but manifest publication failed. When editing in the console, preserve the entire JSON object and the existing encryption key. If an interrupted first write left a staged version with no `AWSCURRENT`, inspect the version in Secrets Manager and move `AWSCURRENT` to the intended version before syncing. Remove leftover Straylight staging labels once the active version has been confirmed.
+
+For any opted-in application, `straylight app secrets set --app NAME` prompts privately for the declared `secret_env` keys. Put public settings such as environment names in `secret_constants`. List keys that need a one-time random 32-byte value in `secret_generated`. Straylight preserves those values on later edits. Keep actual credentials out of Terraform. You can also enter the complete JSON object directly in Secrets Manager and run `straylight app secrets sync --app NAME`. Update release publishers to use the manifest-aware CLI before migrating an existing app.
 
 From the app host, verify the boundary using the gateway's private address from the deployment:
 
@@ -413,6 +431,12 @@ curl --max-time 5 --noproxy '*' -sS -o /dev/null https://sandbox.plaid.com/
 ```
 
 Expect a CONNECT status of 200 for Plaid, a CONNECT status of 403 for the unrelated host, and a connection failure for the direct request. The Plaid root path need only return an HTTP response. Then open `accounts-dash.apps.<domain>` on the VPN and use a Plaid Sandbox test institution to verify linking and transaction sync.
+
+### Move Accounts Dash to Plaid Production
+
+Confirm Production access for Transactions in the Plaid Dashboard before switching. Use `secret_constants = { PLAID_ENV = "production" }` and allow `production.plaid.com` in `https_egress_hosts`. The host updater validates the pinned secret against the configured public environment and the expected keys. Review the deployment plan for an app host replacement when applying changed user data. Keep the Sandbox disk for rollback and start Production against a fresh database. Plaid Items are tied to their environment. [Plaid API environments](https://plaid.com/docs/api/)
+
+After deploying, run `straylight app secrets set --app accounts-dash` and enter the Production client ID and secret privately. Keep the existing token encryption key. The existing image can be used for the initial desktop test. After the host's next release check, open Accounts Dash over the VPN and link one intended Production institution. Confirm transaction sync before linking other accounts. Check Plaid Dashboard requirements for the institution, particularly for mobile OAuth redirects. [Plaid launch checklist](https://plaid.com/docs/launch-checklist/)
 
 ### Deploy an app from a prepared AMI
 

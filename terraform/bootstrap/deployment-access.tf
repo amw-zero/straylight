@@ -358,6 +358,27 @@ resource "aws_iam_policy" "straylight_deployment_ec2" {
       },
       {
         Effect    = "Allow"
+        Action    = "ec2:CreateVolume"
+        Resource  = "${local.deployment_ec2_arn}:volume/*"
+        Condition = { StringEquals = { "aws:RequestTag/Project" = "straylight" } }
+      },
+      {
+        Effect   = "Allow"
+        Action   = "ec2:CreateTags"
+        Resource = "${local.deployment_ec2_arn}:volume/*"
+        Condition = { StringEquals = {
+          "ec2:CreateAction"       = "CreateVolume"
+          "aws:RequestTag/Project" = "straylight"
+        } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["ec2:AttachVolume", "ec2:DetachVolume"]
+        Resource  = ["${local.deployment_ec2_arn}:instance/*", "${local.deployment_ec2_arn}:volume/*"]
+        Condition = { StringEquals = local.project_tag }
+      },
+      {
+        Effect    = "Allow"
         Action    = "ec2:ModifyVolume"
         Resource  = "${local.deployment_ec2_arn}:volume/*"
         Condition = { StringEquals = local.project_tag }

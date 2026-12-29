@@ -22,5 +22,13 @@ gateway_artifact_bucket = "REPLACE_WITH_BOOTSTRAP_BUCKET"
 
 # applications = {
 #   demo = {}
-#   notes = { ami_id = "ami-DOCKER_HOST", port = 8080, container_port = 8080, instance_type = "t3.micro", volume_size = 30 }
+#   notes = {
+#     ami_id         = "ami-DOCKER_HOST"
+#     port           = 8080
+#     container_port = 8080
+#     instance_type  = "t3.micro"
+#     volume_size    = 30
+#     secrets        = true
+#     secret_env     = ["API_TOKEN"]
+#   }
 # }

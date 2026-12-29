@@ -1,5 +1,6 @@
 locals {
   app_artifact_bucket_arn = "arn:aws:s3:::straylight-app-${local.deployment_account}-${var.aws_region}"
+  app_secret_arn          = "arn:aws:secretsmanager:${var.aws_region}:${local.deployment_account}:secret:straylight/apps/"
   app_pull_role_arn       = "${local.deployment_iam_arn}:role/straylight/straylight-app-*"
   artifact_endpoint_dependencies = [
     for resource in ["vpc", "subnet", "route-table", "security-group"] : "${local.deployment_ec2_arn}:${resource}/*"
@@ -14,6 +15,10 @@ resource "aws_iam_policy" "straylight_app_pull_boundary" {
       Effect   = "Allow"
       Action   = "s3:GetObject"
       Resource = "${local.app_artifact_bucket_arn}/apps/$${aws:PrincipalTag/StraylightApp}/*"
+      }, {
+      Effect   = "Allow"
+      Action   = "secretsmanager:GetSecretValue"
+      Resource = "${local.app_secret_arn}$${aws:PrincipalTag/StraylightApp}-??????"
     }]
   })
 }
@@ -23,6 +28,21 @@ resource "aws_iam_policy" "straylight_application_deployment" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:CreateSecret", "secretsmanager:DescribeSecret",
+          "secretsmanager:GetResourcePolicy", "secretsmanager:ListSecretVersionIds",
+          "secretsmanager:RestoreSecret", "secretsmanager:TagResource", "secretsmanager:UntagResource",
+        ]
+        Resource = "${local.app_secret_arn}*-??????"
+      },
+      {
+        Effect    = "Allow"
+        Action    = "secretsmanager:DeleteSecret"
+        Resource  = "${local.app_secret_arn}*-??????"
+        Condition = { BoolIfExists = { "secretsmanager:ForceDeleteWithoutRecovery" = "false" } }
+      },
       {
         Effect    = "Allow"
         Action    = ["ec2:CreateVpcEndpoint", "ec2:ModifyVpcEndpoint"]

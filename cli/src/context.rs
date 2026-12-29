@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, File, OpenOptions},
     io::Write,
@@ -66,6 +66,17 @@ pub struct Outputs {
     pub private_subnet_id: Option<String>,
     pub gateway_security_group_id: Option<String>,
     pub app_domain: Option<String>,
+    #[serde(default)]
+    pub app_secret_arns: BTreeMap<String, String>,
+    #[serde(default)]
+    pub app_secret_inputs: BTreeMap<String, SecretInputs>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SecretInputs {
+    pub keys: BTreeSet<String>,
+    pub constants: BTreeMap<String, String>,
+    pub generated: BTreeSet<String>,
 }
 
 impl Target {

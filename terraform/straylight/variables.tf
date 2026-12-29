@@ -120,9 +120,44 @@ variable "applications" {
     user_data          = optional(string)
     container_port     = optional(number)
     data_owner_uid     = optional(number)
+    data_volume_size   = optional(number)
     https_egress_hosts = optional(set(string), [])
+    secrets            = optional(bool, false)
+    secret_env         = optional(set(string), [])
+    secret_constants   = optional(map(string), {})
+    secret_generated   = optional(set(string), [])
   }))
   default = { demo = {} }
+
+  validation {
+    condition = alltrue([for app in values(var.applications) :
+      app.data_volume_size == null ? true : (
+        app.container_port != null && app.data_owner_uid != null &&
+        app.data_volume_size >= 1 && floor(app.data_volume_size) == app.data_volume_size
+      )
+    ])
+    error_message = "A persistent data volume requires a container application, a data owner UID, and a positive whole number of GiB."
+  }
+
+  validation {
+    condition = alltrue([for app in values(var.applications) :
+      app.secrets ? (
+        app.container_port != null && length(app.secret_env) > 0 &&
+        alltrue([for name in app.secret_env : can(regex("^[A-Z_][A-Z0-9_]*$", name)) &&
+        !contains(["APP_ORIGIN", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"], name)])
+      ) : length(app.secret_env) == 0
+    ])
+    error_message = "Managed secrets require a container app and an explicit list of allowed environment variables."
+  }
+
+  validation {
+    condition = alltrue([for app in values(var.applications) :
+      length(setsubtract(setunion(toset(keys(app.secret_constants)), app.secret_generated), app.secret_env)) == 0 &&
+      length(setintersection(toset(keys(app.secret_constants)), app.secret_generated)) == 0 &&
+      alltrue([for value in values(app.secret_constants) : value != "" && length(regexall("[\\r\\n\\x00]", value)) == 0])
+    ])
+    error_message = "Constant and generated secret fields must be distinct declared environment keys. Constants must be nonempty single-line public settings."
+  }
 
   validation {
     condition = alltrue([for name, app in var.applications :

@@ -305,3 +305,65 @@ run "reject_vpn_overlap" {
   }
   expect_failures = [aws_vpc.main]
 }
+
+run "managed_app_secrets" {
+  command = apply
+
+  variables {
+    applications = {
+      demo = {}
+      notes = {
+        ami_id           = "ami-container-host"
+        container_port   = 3000
+        data_owner_uid   = 1000
+        data_volume_size = 10
+        secrets          = true
+        secret_env       = ["API_TOKEN", "MODE", "SIGNING_KEY"]
+        secret_constants = { MODE = "test" }
+        secret_generated = ["SIGNING_KEY"]
+      }
+    }
+  }
+
+  override_resource {
+    target = aws_secretsmanager_secret.application["notes"]
+    values = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:straylight/apps/notes-abcdef" }
+  }
+
+  override_resource {
+    target = aws_ebs_volume.application_data["notes"]
+    values = { id = "vol-00000000000000001" }
+  }
+
+  assert {
+    condition = (
+      length(aws_ebs_volume.application_data) == 1 &&
+      aws_ebs_volume.application_data["notes"].encrypted &&
+      aws_ebs_volume.application_data["notes"].type == "gp3" &&
+      aws_ebs_volume.application_data["notes"].size == 10 &&
+      aws_volume_attachment.application_data["notes"].volume_id == output.app_data_volume_ids["notes"] &&
+      aws_volume_attachment.application_data["notes"].instance_id == aws_instance.application["notes"].id &&
+      aws_volume_attachment.application_data["notes"].stop_instance_before_detaching &&
+      strcontains(aws_instance.application["notes"].user_data, "volume='vol-00000000000000001'") &&
+      strcontains(aws_instance.application["notes"].user_data, "Requires=straylight-app-data.service")
+    )
+    error_message = "Stateful apps must mount their dedicated encrypted data volume before starting Docker."
+  }
+
+  assert {
+    condition = (
+      length(aws_secretsmanager_secret.application) == 1 &&
+      toset(output.app_secret_inputs["notes"].keys) == toset(["API_TOKEN", "MODE", "SIGNING_KEY"]) &&
+      output.app_secret_inputs["notes"].constants["MODE"] == "test" &&
+      contains(output.app_secret_inputs["notes"].generated, "SIGNING_KEY") &&
+      aws_secretsmanager_secret.application["notes"].name == "straylight/apps/notes" &&
+      one(jsondecode(aws_iam_role_policy.app_secrets["notes"].policy).Statement).Resource == output.app_secret_arns["notes"] &&
+      strcontains(output.gateway_configuration["app-proxy.conf"], "acl dst_notes dstdomain -n secretsmanager.us-east-1.amazonaws.com") &&
+      strcontains(aws_instance.application["notes"].user_data, "deploy.json") &&
+      strcontains(aws_instance.application["notes"].user_data, output.app_secret_arns["notes"]) &&
+      length(aws_route_table.private.route) == 0 &&
+      length(aws_security_group.application["demo"].egress) == 0
+    )
+    error_message = "Only the opted-in app should have its own secret and a proxy path to the regional API."
+  }
+}

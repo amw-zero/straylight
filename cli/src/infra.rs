@@ -202,6 +202,14 @@ fn gateway_outputs(dir: &Path, target: &Target, outputs: &mut Outputs) -> Result
     {
         outputs.app_domain = url.strip_prefix("https://auth.").map(str::to_owned);
     }
+    if let Some(secrets) = result.get("app_secret_arns") {
+        outputs.app_secret_arns = serde_json::from_value(secrets.value.clone())
+            .context("invalid app secret ARN map in Terraform output")?;
+    }
+    if let Some(inputs) = result.get("app_secret_inputs") {
+        outputs.app_secret_inputs = serde_json::from_value(inputs.value.clone())
+            .context("invalid app secret inputs in Terraform output")?;
+    }
     if result.contains_key("app_artifact_bucket") {
         let bucket = string_output(&result, "app_artifact_bucket")?;
         context::validate_bucket(bucket)?;

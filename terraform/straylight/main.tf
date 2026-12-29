@@ -55,7 +55,7 @@ locals {
         port    = local.https_proxy_port
         apps = { for name, app in local.https_proxy_apps : name => {
           address = aws_instance.application[name].private_ip
-          hosts   = app.https_egress_hosts
+          hosts   = setunion(app.https_egress_hosts, app.secrets ? ["secretsmanager.${var.aws_region}.amazonaws.com"] : [])
         } }
       })
     },
@@ -109,12 +109,19 @@ resource "aws_instance" "application" {
   key_name             = var.ssh_public_key == null ? null : aws_key_pair.admin[0].key_name
   iam_instance_profile = try(aws_iam_instance_profile.app_pull[each.key].name, null)
   user_data = each.value.container_port != null ? templatefile("${path.module}/../../app/container.sh.tftpl", {
+    secret_arn = try(aws_secretsmanager_secret.application[each.key].arn, null)
+    secret_schema = base64encode(jsonencode({
+      keys      = sort(tolist(each.value.secret_env))
+      constants = each.value.secret_constants
+      generated = sort(tolist(each.value.secret_generated))
+    }))
     bucket         = aws_s3_bucket.app_artifacts.id
     app            = each.key
     region         = var.aws_region
     host_port      = each.value.port
     container_port = each.value.container_port
     data_owner_uid = each.value.data_owner_uid
+    data_volume_id = try(aws_ebs_volume.application_data[each.key].id, null)
     origin         = local.domain == null ? null : "https://${each.key}.apps.${local.domain}"
     https_proxy    = contains(keys(local.https_proxy_apps), each.key) ? "http://${aws_instance.gateway.private_ip}:${local.https_proxy_port}" : null
     }) : (

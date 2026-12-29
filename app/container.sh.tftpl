@@ -2,6 +2,81 @@
 set -euo pipefail
 
 install -d -m 0755 /usr/local/libexec
+%{ if data_volume_id != null ~}
+cat >/usr/local/libexec/straylight-app-data <<'DATA'
+#!/bin/bash
+set -euo pipefail
+
+volume='${data_volume_id}'
+serial=$${volume/-/}
+directory=/var/lib/straylight/app-data
+device="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$serial"
+
+for ((attempt=0; attempt<90; attempt++)); do
+  [[ ! -b "$device" ]] || break
+  sleep 1
+done
+[[ -b "$device" ]] || { echo "Expected EBS volume $volume is unavailable" >&2; exit 1; }
+
+if mountpoint -q "$directory"; then
+  [[ "$(findmnt -n -o MAJ:MIN --mountpoint "$directory")" == "$(lsblk -dn -o MAJ:MIN "$device")" ]]
+  exit
+fi
+install -d -m 0700 "$directory"
+
+type=$(blkid -p -o value -s TYPE "$device") || {
+  status=$?
+  [[ "$status" == 2 ]] || exit 1
+  signatures=$(wipefs --noheadings "$device")
+  [[ -z "$signatures" ]] || { echo "Unexpected partition or filesystem signature on $volume" >&2; exit 1; }
+  python3 - "$device" "$volume" <<'PYTHON'
+import sys
+
+device, volume = sys.argv[1:]
+size = 1024 * 1024
+try:
+    with open(device, "rb") as disk:
+        header = disk.read(size)
+except OSError as error:
+    sys.exit(f"Cannot read volume {volume}: {error.strerror}")
+if len(header) != size:
+    sys.exit(f"Short read on volume {volume}: got {len(header)} of {size} bytes")
+if header != bytes(size):
+    offset = next(index for index, value in enumerate(header) if value)
+    sys.exit(f"Refusing to format volume {volume}: nonzero byte at offset {offset}")
+PYTHON
+  # This dedicated EBS volume uses the entire block device, without a partition table.
+  mkfs.ext4 -q -F "$device"
+  type=ext4
+}
+[[ "$type" == ext4 ]] || { echo "Unexpected filesystem on $volume" >&2; exit 1; }
+mount -t ext4 -o nodev,nosuid "$device" "$directory"
+DATA
+chmod 0755 /usr/local/libexec/straylight-app-data
+
+cat >/etc/systemd/system/straylight-app-data.service <<'UNIT'
+[Unit]
+Description=Mount the Straylight application data volume
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=120
+StandardOutput=journal+console
+StandardError=journal+console
+ExecStart=/usr/local/libexec/straylight-app-data
+ExecStop=/usr/bin/umount /var/lib/straylight/app-data
+UNIT
+
+install -d -m 0755 /etc/systemd/system/docker.service.d
+cat >/etc/systemd/system/docker.service.d/straylight-data.conf <<'UNIT'
+[Unit]
+Requires=straylight-app-data.service
+After=straylight-app-data.service
+UNIT
+systemctl daemon-reload
+%{ endif ~}
 cat >/usr/local/libexec/straylight-app-update <<'SCRIPT'
 #!/bin/bash
 set -euo pipefail
@@ -10,10 +85,16 @@ releases='s3://${bucket}/apps/${app}'
 image='straylight/${app}:release'
 container=straylight-app
 previous=straylight-app-previous
+%{ if secret_arn != null ~}
+umask 077
+work=$(mktemp -d /run/straylight-app/update.XXXXXXXX)
+%{ else ~}
 work=$(mktemp -d)
+%{ endif ~}
 trap 'rm -rf -- "$work"' EXIT
 
 options=()
+%{ if secret_arn == null ~}
 environment=/etc/straylight/app.env
 environment_version=none
 if [[ -e "$environment" || -L "$environment" ]]; then
@@ -24,7 +105,11 @@ if [[ -e "$environment" || -L "$environment" ]]; then
   environment_version=$(stat -c '%y' "$environment")
   options+=(--env-file "$environment")
 fi
+%{ endif ~}
 %{ if data_owner_uid != null ~}
+%{ if data_volume_id != null ~}
+mountpoint -q /var/lib/straylight/app-data
+%{ endif ~}
 install -d -o '${data_owner_uid}' -g root -m 0700 /var/lib/straylight/app-data
 options+=(--mount type=bind,source=/var/lib/straylight/app-data,target=/data)
 %{ endif ~}
@@ -38,13 +123,39 @@ options+=(--env 'HTTPS_PROXY=${https_proxy}')
 # Recover the previous container if an earlier update stopped after renaming it.
 if docker container inspect "$previous" >/dev/null 2>&1; then
   if docker container inspect "$container" >/dev/null 2>&1; then
+%{ if secret_arn != null ~}
+    docker rm --force "$container"
+    docker rename "$previous" "$container"
+    docker start "$container"
+%{ else ~}
     docker rm "$previous"
+%{ endif ~}
   else
     docker rename "$previous" "$container"
     docker start "$container"
   fi
 fi
 
+%{ if secret_arn != null ~}
+aws s3 cp --region '${region}' --only-show-errors "$releases/deploy.json" "$work/deploy.json"
+deployment=$(python3 - "$work/deploy.json" <<'PYTHON'
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[1]) as source:
+        manifest = json.load(source)
+    digest, version = manifest["image_digest"], manifest["secret_version"]
+    if not re.fullmatch(r"[a-f0-9]{64}", digest) or not re.fullmatch(r"[A-Za-z0-9-]{32,64}", version):
+        raise ValueError
+except (ValueError, TypeError, KeyError, OSError):
+    sys.exit("Invalid Straylight deployment manifest")
+print(digest, version)
+PYTHON
+)
+read -r checksum environment_version <<< "$deployment"
+%{ else ~}
 aws s3 cp --region '${region}' --only-show-errors "$releases/deploy.sha256" "$work/deploy.sha256"
 checksum=$(<"$work/deploy.sha256")
 if [[ ! "$checksum" =~ ^[a-f0-9]{64}$ ]]; then
@@ -52,6 +163,7 @@ if [[ ! "$checksum" =~ ^[a-f0-9]{64}$ ]]; then
   exit 1
 fi
 
+%{ endif ~}
 old_image_id=
 if docker container inspect "$container" >/dev/null 2>&1; then
   old_image_id=$(docker container inspect --format '{{.Image}}' "$container")
@@ -65,6 +177,44 @@ if docker container inspect "$container" >/dev/null 2>&1; then
   fi
 fi
 
+%{ if secret_arn != null ~}
+if ! HTTPS_PROXY='${https_proxy}' https_proxy='${https_proxy}' NO_PROXY=169.254.169.254 no_proxy=169.254.169.254 \
+    AWS_PAGER="" aws secretsmanager get-secret-value --region '${region}' --secret-id '${secret_arn}' \
+    --version-id "$environment_version" --output json 2>/dev/null | \
+    python3 -c '
+import base64
+import json
+import re
+import sys
+
+try:
+    schema = json.loads(base64.b64decode(sys.argv[2]))
+    response = json.load(sys.stdin)
+    if response["VersionId"] != sys.argv[1]:
+        raise ValueError
+    values = json.loads(response["SecretString"])
+    if not isinstance(values, dict) or set(values) != set(schema["keys"]):
+        raise ValueError
+    if any(not isinstance(value, str) or not value or any(char in value for char in "\r\n\0")
+           for value in values.values()):
+        raise ValueError
+    if any(values[key] != value for key, value in schema["constants"].items()):
+        raise ValueError
+    if any(not re.fullmatch(r"[0-9A-Fa-f]{64}", values[key]) for key in schema["generated"]):
+        raise ValueError
+    for key, value in values.items():
+        print(f"{key}={value}")
+except (KeyError, ValueError, TypeError):
+    sys.exit(1)
+' "$environment_version" '${secret_schema}' >"$work/app.env"; then
+  echo "Unable to load the configured app secret version" >&2
+  exit 1
+fi
+options+=(--env-file "$work/app.env")
+if [[ -n "$old_image_id" && "$current_release" == "$checksum" ]]; then
+  image_id=$old_image_id
+else
+%{ endif ~}
 archive="$work/release.tar.gz"
 aws s3 cp --region '${region}' --only-show-errors "$releases/releases/$checksum.tar.gz" "$archive"
 printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status
@@ -79,18 +229,43 @@ if len(manifest) != 1 or manifest[0].get("RepoTags") not in ([image], ["docker.i
 ' "$image"
 docker load --input "$archive"
 image_id=$(docker image inspect --format '{{.Id}}' "$image")
+%{ if secret_arn != null ~}
+fi
+%{ endif ~}
 
 if [[ -n "$old_image_id" ]]; then
   docker rename "$container" "$previous"
   docker stop "$previous"
 fi
 
+%{ if secret_arn != null ~}
+app_ready() {
+  local attempt
+  for ((attempt=0; attempt<30; attempt++)); do
+    if [[ "$(docker container inspect --format '{{.State.Running}} {{.RestartCount}}' "$container")" != 'true 0' ]]; then
+      return 1
+    fi
+    if (exec 3<>/dev/tcp/127.0.0.1/'${host_port}') 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+%{ endif ~}
 if docker run --detach --pull never --name "$container" --restart unless-stopped \
     --publish '${host_port}:${container_port}' \
+%{ if data_volume_id != null ~}
+    --stop-timeout 60 \
+%{ endif ~}
     --label "com.straylight.release=$checksum" \
     --label "com.straylight.environment=$environment_version" \
     "$${options[@]}" \
+%{ if secret_arn != null ~}
+    --log-opt max-size=10m --log-opt max-file=3 "$image_id" && app_ready; then
+%{ else ~}
     --log-opt max-size=10m --log-opt max-file=3 "$image_id"; then
+%{ endif ~}
   if docker container inspect "$previous" >/dev/null 2>&1; then
     docker rm "$previous"
     if [[ "$old_image_id" != "$image_id" ]]; then
@@ -114,9 +289,17 @@ Description=Pull and run the Straylight app release
 Wants=network-online.target
 Requires=docker.service
 After=network-online.target docker.service
+%{ if data_volume_id != null ~}
+Requires=straylight-app-data.service
+After=straylight-app-data.service
+%{ endif ~}
 
 [Service]
 Type=oneshot
+%{ if secret_arn != null ~}
+RuntimeDirectory=straylight-app
+RuntimeDirectoryMode=0700
+%{ endif ~}
 TimeoutStartSec=10min
 ExecStart=/usr/local/libexec/straylight-app-update
 UNIT
@@ -137,6 +320,11 @@ UNIT
 if systemctl cat ecs.service >/dev/null 2>&1; then
   systemctl disable --now ecs.service
 fi
+%{ if data_volume_id != null ~}
+# The attachment can arrive after cloud-init. Let the release timer retry Docker.
+systemctl enable docker.service
+%{ else ~}
 systemctl enable --now docker.service
+%{ endif ~}
 systemctl daemon-reload
 systemctl enable --now straylight-app-update.timer

@@ -16,6 +16,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{aws, checked_output, checked_result, context, output, verify_account};
 
+#[path = "app_secrets.rs"]
+mod secrets;
+
 #[derive(Subcommand)]
 pub enum Action {
     /// Check an image locally, with an optional isolated HTTP smoke test
@@ -49,6 +52,11 @@ pub enum Action {
         engine: Engine,
         #[command(flatten)]
         destination: Destination,
+    },
+    /// Manage Secrets Manager values and their deployed versions
+    Secrets {
+        #[command(subcommand)]
+        command: secrets::Action,
     },
     /// Select a previously uploaded digest for the app to run
     Promote {
@@ -470,10 +478,20 @@ fn upload(engine: Engine, app: &str, image: &str, target: &ReleaseTarget) -> Res
     Ok(())
 }
 
-fn promote(app: &str, digest: &str, target: &ReleaseTarget) -> Result<()> {
+fn promote(app: &str, digest: &str, target: &ReleaseTarget, secret: Option<&str>) -> Result<()> {
     let archive = format!("apps/{app}/releases/{digest}.tar.gz");
     checked_output(&mut target.s3("head-object", &archive))
         .context("could not verify that the release archive is accessible")?;
+    let current = secrets::read_manifest(target, app)?;
+    if current.is_some() || secret.is_some() {
+        let version = match &current {
+            Some(manifest) => manifest.value.secret_version.clone(),
+            None => secrets::current_version(target, secret.context("missing app secret ARN")?)?,
+        };
+        secrets::publish(target, app, current.as_ref(), digest, &version)?;
+        println!("Selected {digest} for {app} with secret version {version}");
+        return Ok(());
+    }
     let mut pointer = tempfile::NamedTempFile::new()?;
     writeln!(pointer, "{digest}")?;
     pointer.flush()?;
@@ -509,6 +527,7 @@ fn promote(app: &str, digest: &str, target: &ReleaseTarget) -> Result<()> {
 
 pub fn run(action: Action, selected: Option<&str>) -> Result<()> {
     match action {
+        Action::Secrets { command } => secrets::run(command, selected)?,
         Action::Check {
             image,
             engine,
@@ -554,10 +573,15 @@ pub fn run(action: Action, selected: Option<&str>) -> Result<()> {
         } => {
             validate_app(&app)?;
             validate_digest(&digest)?;
+            let configured = context::target(selected)?;
+            let secret = configured
+                .as_ref()
+                .and_then(|(_, target)| target.outputs.app_secret_arns.get(&app));
             promote(
                 &app,
                 &digest,
                 &ReleaseTarget::resolve(destination, selected)?,
+                secret.map(String::as_str),
             )?;
         }
     }
