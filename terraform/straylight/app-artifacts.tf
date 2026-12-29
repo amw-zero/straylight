@@ -65,7 +65,10 @@ resource "aws_iam_role" "app_pull" {
   path                 = local.gateway_iam_path
   permissions_boundary = var.app_pull_permissions_boundary_arn
   assume_role_policy   = data.aws_iam_policy_document.ec2.json
-  tags                 = { StraylightApp = each.key }
+  tags = merge(
+    { StraylightApp = each.key },
+    each.value.ssm_access ? { StraylightSSM = "true" } : {},
+  )
 }
 
 resource "aws_iam_role_policy" "app_pull" {

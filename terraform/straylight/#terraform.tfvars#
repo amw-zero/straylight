@@ -1,0 +1,32 @@
+aws_region                       = "us-east-1"
+ami_id                           = "ami-0ad08ee71da633a8c"
+gateway_permissions_boundary_arn = "arn:aws:iam::583660145989:policy/straylight-gateway-boundary"
+
+# Private bootstrap bucket for the Nix-built Caddy binary.
+gateway_artifact_bucket = "straylight-tfstate-6846b2e7bc7bcb404908616e6b"
+
+# Public IPv4 of the initial VPN test client.
+
+hosted_zone_id = "Z01550193M23SJ3ZCBA9N"
+acme_email     = "alex.m.weisberger@gmail.com"
+acme_directory = "https://acme-v02.api.letsencrypt.org/directory"
+
+app_pull_permissions_boundary_arn = "arn:aws:iam::583660145989:policy/straylight-app-pull-boundary"
+
+applications = {
+  demo = {}
+
+  accounts-dash = {
+    ami_id             = "ami-0ce9f3923267089a7"
+    instance_type      = "t3.micro"
+    volume_size        = 30
+    port               = 4000
+    container_port     = 4000
+    data_owner_uid     = 1000
+    https_egress_hosts = ["sandbox.plaid.com"]
+    secrets            = true
+    secret_env         = ["PLAID_ENV", "PLAID_CLIENT_ID", "PLAID_SECRET", "TOKEN_ENCRYPTION_KEY"]
+    secret_constants   = { PLAID_ENV = "sandbox" }
+    secret_generated   = ["TOKEN_ENCRYPTION_KEY"]
+  }
+}

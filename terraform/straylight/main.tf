@@ -55,7 +55,11 @@ locals {
         port    = local.https_proxy_port
         apps = { for name, app in local.https_proxy_apps : name => {
           address = aws_instance.application[name].private_ip
-          hosts   = setunion(app.https_egress_hosts, app.secrets ? ["secretsmanager.${var.aws_region}.amazonaws.com"] : [])
+          hosts = setunion(
+            app.https_egress_hosts,
+            app.secrets ? ["secretsmanager.${var.aws_region}.amazonaws.com"] : [],
+            app.ssm_access ? ["ssm.${var.aws_region}.amazonaws.com", "ssmmessages.${var.aws_region}.amazonaws.com"] : [],
+          )
         } }
       })
     },
@@ -120,6 +124,7 @@ resource "aws_instance" "application" {
     region         = var.aws_region
     host_port      = each.value.port
     container_port = each.value.container_port
+    ssm_access     = each.value.ssm_access
     data_owner_uid = each.value.data_owner_uid
     data_volume_id = try(aws_ebs_volume.application_data[each.key].id, null)
     origin         = local.domain == null ? null : "https://${each.key}.apps.${local.domain}"

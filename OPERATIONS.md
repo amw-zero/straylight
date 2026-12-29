@@ -376,11 +376,17 @@ To release a new version, repeat the archive upload and digest publication. The 
 
 ### Run an app with a separate data volume
 
-Set `data_volume_size` to the desired gp3 size in GiB and set `data_owner_uid` to the UID that owns the data. The gateway stack creates an encrypted EBS volume in the app subnet's Availability Zone, mounts it on the app host, and bind-mounts it into the container at `/data`. The host requires the expected volume before running the app. Existing filesystems are reused. Terraform protects the volume from planned destruction and detaches it from the stopped host before attaching it to its replacement.
+Set `data_volume_size` to the desired gp3 size in GiB and set `data_owner_uid` to the UID that owns the data. The gateway stack creates an encrypted EBS volume in the app subnet's Availability Zone. The host requires that volume before starting Docker and bind-mounts its ext4 filesystem into the container at `/data`. Terraform protects the volume from planned destruction and detaches it from the stopped host before attaching it to its replacement.
+
+Prepare a new data volume once, outside the Straylight deploy. Get its ID from the `app_data_volume_ids` Terraform output, confirm the exact device and that the volume is new and empty, then create an ext4 filesystem on the whole device using a host with administrative access. If using a separate maintenance host, move the volume back to the app host after initialization. Straylight mounts the existing filesystem on startup and keeps Docker stopped if it cannot identify or mount it. If a previously used disk fails the check, inspect it or restore from backup before returning it to service. [AWS EBS format and mount guide](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-using-volumes.html)
 
 Personal Finance uses 10 GiB for PostgreSQL at `/data/postgres`. Rails connects over a local Unix socket, and the Straylight VPN and authentication route reaches only its web server. Apply the bootstrap IAM update before the gateway stack. After applying, initialize `straylight app secrets set --app personal-finance` to generate its Rails signing key, then promote the app image. Keep the PostgreSQL major version stable across image releases until a database upgrade is planned.
 
 Check that a test record survives an image redeploy and a replacement host attaching the same volume. See [the roadmap](ROADMAP.md) for the separate backup and restore work.
+
+### Access a private container host through Session Manager
+
+Set `ssm_access = true` for the app and use an AMI with SSM Agent 3.3.40.0 or newer. Apply the bootstrap permissions boundary update before applying the gateway stack. The agent uses the existing gateway proxy to reach the regional `ssm` and `ssmmessages` endpoints. After the gateway deploy finishes updating the proxy, wait for the host to show as online in Systems Manager. Use an administrative AWS identity with `ssm:StartSession` access to that instance. Session access can grant host administrator privileges, including access to the app's data. [AWS SSM Agent proxy settings](https://docs.aws.amazon.com/systems-manager/latest/userguide/configure-proxy-ssm-agent.html)
 
 ### Run Accounts Dash with Plaid Sandbox
 
@@ -394,6 +400,7 @@ accounts-dash = {
   port               = 4000
   container_port     = 4000
   data_owner_uid     = 1000
+  data_volume_size   = 10
   https_egress_hosts = ["sandbox.plaid.com"]
   secrets            = true
   secret_env         = ["PLAID_ENV", "PLAID_CLIENT_ID", "PLAID_SECRET", "TOKEN_ENCRYPTION_KEY"]
@@ -402,11 +409,13 @@ accounts-dash = {
 }
 ```
 
-The installer bind-mounts `/var/lib/straylight/app-data` from the host's encrypted root disk at `/data` in the container. SQLite survives app releases and host reboots. A replacement instance has a new root disk. Recover the old directory from the retained volume before starting the app against existing data.
+Accounts Dash stores its SQLite database at `/data/accounts.db`. The dedicated encrypted volume keeps that path available across host replacements. Follow [the data volume setup](#run-an-app-with-a-separate-data-volume) to initialize a new volume before starting the app.
+
+For an existing deployment whose database is on the root disk, prepare a consistent copy of the recovered SQLite database before enabling `data_volume_size`. The gateway apply replaces the app host and attaches its new data volume. Restore `accounts.db` with UID `1000` on the prepared volume before starting Accounts Dash. If preparing the volume on the app host, stop `straylight-app-update.timer` and wait for any active update to finish before formatting and restoring the database. Start the updater after the restore. Keep the existing token encryption key in Secrets Manager so the restored Plaid links remain usable. Verify the database opens and that the linked institutions appear, then keep the same volume attached for subsequent deployments.
 
 On the gateway, deployment configures a private Squid listener with a separate destination allowlist per app. Only opted-in app security groups can connect. Accounts Dash sends its HTTPS requests through the listener, which permits CONNECT to `sandbox.plaid.com:443`. The app subnet keeps its existing private routes. [Plaid API environments and TLS](https://plaid.com/docs/api/)
 
-Apply the bootstrap IAM update first. Review and apply the gateway plan, then refresh the CLI context. Enabling managed secrets changes the application's first-boot script and replaces an existing host. Arrange recovery from the retained disk before replacing a host with data.
+Apply the bootstrap IAM update first. Review and apply the gateway plan, then refresh the CLI context. Enabling managed secrets changes the application's first-boot script and replaces an existing host.
 
 From an interactive terminal in the Straylight development shell, use the context's bootstrap profile for Secrets Manager and its release profile for S3.
 
@@ -434,7 +443,7 @@ Expect a CONNECT status of 200 for Plaid, a CONNECT status of 403 for the unrela
 
 ### Move Accounts Dash to Plaid Production
 
-Confirm Production access for Transactions in the Plaid Dashboard before switching. Use `secret_constants = { PLAID_ENV = "production" }` and allow `production.plaid.com` in `https_egress_hosts`. The host updater validates the pinned secret against the configured public environment and the expected keys. Review the deployment plan for an app host replacement when applying changed user data. Keep the Sandbox disk for rollback and start Production against a fresh database. Plaid Items are tied to their environment. [Plaid API environments](https://plaid.com/docs/api/)
+Confirm Production access for Transactions in the Plaid Dashboard before switching. Use `secret_constants = { PLAID_ENV = "production" }` and allow `production.plaid.com` in `https_egress_hosts`. The host updater validates the pinned secret against the configured public environment and the expected keys. Review the deployment plan for an app host replacement when applying changed user data. Keep the Sandbox database for rollback and prepare a separate Production database. Plaid Items are tied to their environment. [Plaid API environments](https://plaid.com/docs/api/)
 
 After deploying, run `straylight app secrets set --app accounts-dash` and enter the Production client ID and secret privately. Keep the existing token encryption key. The existing image can be used for the initial desktop test. After the host's next release check, open Accounts Dash over the VPN and link one intended Production institution. Confirm transaction sync before linking other accounts. Check Plaid Dashboard requirements for the institution, particularly for mobile OAuth redirects. [Plaid launch checklist](https://plaid.com/docs/launch-checklist/)
 

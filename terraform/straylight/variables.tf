@@ -121,6 +121,7 @@ variable "applications" {
     container_port     = optional(number)
     data_owner_uid     = optional(number)
     data_volume_size   = optional(number)
+    ssm_access         = optional(bool, false)
     https_egress_hosts = optional(set(string), [])
     secrets            = optional(bool, false)
     secret_env         = optional(set(string), [])
@@ -137,6 +138,11 @@ variable "applications" {
       )
     ])
     error_message = "A persistent data volume requires a container application, a data owner UID, and a positive whole number of GiB."
+  }
+
+  validation {
+    condition     = alltrue([for app in values(var.applications) : !app.ssm_access || app.container_port != null])
+    error_message = "App host SSM access requires a container host AMI with SSM Agent installed."
   }
 
   validation {

@@ -4,7 +4,7 @@ data "aws_availability_zones" "available" {
 
 locals {
   https_proxy_port = 3128
-  https_proxy_apps = { for name, app in var.applications : name => app if app.secrets || length(app.https_egress_hosts) > 0 }
+  https_proxy_apps = { for name, app in var.applications : name => app if app.secrets || app.ssm_access || length(app.https_egress_hosts) > 0 }
 }
 
 resource "aws_vpc" "main" {

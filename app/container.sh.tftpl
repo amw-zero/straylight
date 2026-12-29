@@ -2,6 +2,18 @@
 set -euo pipefail
 
 install -d -m 0755 /usr/local/libexec
+%{ if ssm_access ~}
+install -d -m 0755 /etc/systemd/system/amazon-ssm-agent.service.d
+cat >/etc/systemd/system/amazon-ssm-agent.service.d/straylight-proxy.conf <<'UNIT'
+[Service]
+Environment="http_proxy=${https_proxy}"
+Environment="https_proxy=${https_proxy}"
+Environment="no_proxy=169.254.169.254"
+UNIT
+systemctl daemon-reload
+systemctl enable amazon-ssm-agent.service
+systemctl restart amazon-ssm-agent.service
+%{ endif ~}
 %{ if data_volume_id != null ~}
 cat >/usr/local/libexec/straylight-app-data <<'DATA'
 #!/bin/bash
@@ -24,32 +36,14 @@ if mountpoint -q "$directory"; then
 fi
 install -d -m 0700 "$directory"
 
-type=$(blkid -p -o value -s TYPE "$device") || {
-  status=$?
-  [[ "$status" == 2 ]] || exit 1
-  signatures=$(wipefs --noheadings "$device")
-  [[ -z "$signatures" ]] || { echo "Unexpected partition or filesystem signature on $volume" >&2; exit 1; }
-  python3 - "$device" "$volume" <<'PYTHON'
-import sys
-
-device, volume = sys.argv[1:]
-size = 1024 * 1024
-try:
-    with open(device, "rb") as disk:
-        header = disk.read(size)
-except OSError as error:
-    sys.exit(f"Cannot read volume {volume}: {error.strerror}")
-if len(header) != size:
-    sys.exit(f"Short read on volume {volume}: got {len(header)} of {size} bytes")
-if header != bytes(size):
-    offset = next(index for index, value in enumerate(header) if value)
-    sys.exit(f"Refusing to format volume {volume}: nonzero byte at offset {offset}")
-PYTHON
-  # This dedicated EBS volume uses the entire block device, without a partition table.
-  mkfs.ext4 -q -F "$device"
-  type=ext4
+metadata=$(blkid -p -o export "$device") || {
+  echo "Cannot identify a filesystem on data volume $volume. Inspect it before starting the app." >&2
+  exit 1
 }
-[[ "$type" == ext4 ]] || { echo "Unexpected filesystem on $volume" >&2; exit 1; }
+if ! grep -qx 'TYPE=ext4' <<<"$metadata" || grep -q '^PTTYPE=' <<<"$metadata"; then
+  echo "Expected a whole-device ext4 filesystem on data volume $volume" >&2
+  exit 1
+fi
 mount -t ext4 -o nodev,nosuid "$device" "$directory"
 DATA
 chmod 0755 /usr/local/libexec/straylight-app-data
@@ -215,7 +209,10 @@ if [[ -n "$old_image_id" && "$current_release" == "$checksum" ]]; then
   image_id=$old_image_id
 else
 %{ endif ~}
-archive="$work/release.tar.gz"
+# The archive can exceed the capacity of /run on small hosts.
+archive_dir=$(mktemp -d /var/tmp/straylight-release.XXXXXXXX)
+trap 'rm -rf -- "$work" "$archive_dir"' EXIT
+archive="$archive_dir/release.tar.gz"
 aws s3 cp --region '${region}' --only-show-errors "$releases/releases/$checksum.tar.gz" "$archive"
 printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status
 tar -xOzf "$archive" manifest.json | python3 -c '

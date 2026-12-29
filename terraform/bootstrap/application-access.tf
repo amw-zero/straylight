@@ -19,6 +19,18 @@ resource "aws_iam_policy" "straylight_app_pull_boundary" {
       Effect   = "Allow"
       Action   = "secretsmanager:GetSecretValue"
       Resource = "${local.app_secret_arn}$${aws:PrincipalTag/StraylightApp}-??????"
+      }, {
+      Effect = "Allow"
+      Action = [
+        "ssm:UpdateInstanceInformation",
+        "ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel",
+      ]
+      Resource = "*"
+      Condition = { StringEquals = {
+        "aws:PrincipalTag/StraylightSSM" = "true"
+        "aws:RequestedRegion"            = var.aws_region
+      } }
     }]
   })
 }

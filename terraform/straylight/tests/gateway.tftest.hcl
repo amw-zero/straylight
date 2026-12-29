@@ -317,6 +317,7 @@ run "managed_app_secrets" {
         container_port   = 3000
         data_owner_uid   = 1000
         data_volume_size = 10
+        ssm_access       = true
         secrets          = true
         secret_env       = ["API_TOKEN", "MODE", "SIGNING_KEY"]
         secret_constants = { MODE = "test" }
@@ -345,9 +346,22 @@ run "managed_app_secrets" {
       aws_volume_attachment.application_data["notes"].instance_id == aws_instance.application["notes"].id &&
       aws_volume_attachment.application_data["notes"].stop_instance_before_detaching &&
       strcontains(aws_instance.application["notes"].user_data, "volume='vol-00000000000000001'") &&
+      !strcontains(aws_instance.application["notes"].user_data, "mkfs") &&
       strcontains(aws_instance.application["notes"].user_data, "Requires=straylight-app-data.service")
     )
-    error_message = "Stateful apps must mount their dedicated encrypted data volume before starting Docker."
+    error_message = "Stateful apps must mount their dedicated encrypted data volume before starting Docker. The startup script must never format it."
+  }
+
+  assert {
+    condition = (
+      toset(keys(aws_iam_role_policy.app_ssm)) == toset(["notes"]) &&
+      aws_iam_role.app_pull["notes"].tags.StraylightSSM == "true" &&
+      strcontains(output.gateway_configuration["app-proxy.conf"], "ssmmessages.us-east-1.amazonaws.com") &&
+      strcontains(aws_instance.application["notes"].user_data, "Environment=\"no_proxy=169.254.169.254\"") &&
+      !strcontains(aws_instance.application["demo"].user_data, "amazon-ssm-agent") &&
+      !aws_instance.application["notes"].associate_public_ip_address
+    )
+    error_message = "Only opted-in app hosts may use SSM Agent through the gateway proxy, while remaining private."
   }
 
   assert {
