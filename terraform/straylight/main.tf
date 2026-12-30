@@ -150,6 +150,11 @@ resource "aws_instance" "application" {
 
   volume_tags = var.gateway_permissions_boundary_arn == null ? null : { Project = var.name }
 
+  lifecycle {
+    # Keep launch tags and let separately managed data volumes own their tags.
+    ignore_changes = [volume_tags]
+  }
+
   tags       = { Name = "${var.name}-${each.key}" }
   depends_on = [aws_route_table_association.private]
 }
