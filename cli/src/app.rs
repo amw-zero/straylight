@@ -21,6 +21,17 @@ mod secrets;
 
 #[derive(Subcommand)]
 pub enum Action {
+    /// Build a linux/amd64 image from the current directory and print its tag
+    Build {
+        #[arg(long)]
+        app: String,
+        /// Override the default <app>:<short HEAD commit> tag
+        #[arg(long)]
+        tag: Option<String>,
+        /// Local container engine
+        #[arg(long, value_enum, default_value = "docker")]
+        engine: Engine,
+    },
     /// Check an image locally, with an optional isolated HTTP smoke test
     Check {
         #[arg(long)]
@@ -41,12 +52,13 @@ pub enum Action {
         #[arg(long, default_value = "curlimages/curl:8.17.0")]
         probe_image: String,
     },
-    /// Upload an image archive and print its digest
+    /// Build and upload an image archive, then print its digest
     Upload {
         #[arg(long)]
         app: String,
+        /// Upload this existing local image and skip the build
         #[arg(long)]
-        image: String,
+        image: Option<String>,
         /// Local container engine
         #[arg(long, value_enum, default_value = "docker")]
         engine: Engine,
@@ -228,6 +240,29 @@ fn compatible_image(engine: Engine, image: &str) -> Result<Image> {
         "image has no startup command"
     );
     Ok(result)
+}
+
+fn build_image(engine: Engine, app: &str, tag: Option<String>) -> Result<String> {
+    let tag = match tag {
+        Some(tag) => tag,
+        None => {
+            let commit = checked_output(Command::new("git").args(["rev-parse", "--short", "HEAD"]))
+                .context("could not determine the build tag from Git HEAD; use app build --tag for a custom tag")?;
+            format!("{app}:{}", std::str::from_utf8(&commit)?.trim())
+        }
+    };
+    let status = engine
+        .command()
+        .args(["build", "--platform", "linux/amd64", "--tag", &tag, "."])
+        .stdout(Stdio::from(io::stderr()))
+        .status()
+        .with_context(|| format!("could not start {} build for {tag}", engine.program()))?;
+    ensure!(
+        status.success(),
+        "{} build for {tag} failed ({status})",
+        engine.program()
+    );
+    Ok(tag)
 }
 
 struct SmokeResources {
@@ -528,6 +563,10 @@ fn promote(app: &str, digest: &str, target: &ReleaseTarget, secret: Option<&str>
 pub fn run(action: Action, selected: Option<&str>) -> Result<()> {
     match action {
         Action::Secrets { command } => secrets::run(command, selected)?,
+        Action::Build { app, tag, engine } => {
+            validate_app(&app)?;
+            println!("{}", build_image(engine, &app, tag)?);
+        }
         Action::Check {
             image,
             engine,
@@ -559,12 +598,12 @@ pub fn run(action: Action, selected: Option<&str>) -> Result<()> {
             destination,
         } => {
             validate_app(&app)?;
-            upload(
-                engine,
-                &app,
-                &image,
-                &ReleaseTarget::resolve(destination, selected)?,
-            )?;
+            let target = ReleaseTarget::resolve(destination, selected)?;
+            let image = match image {
+                Some(image) => image,
+                None => build_image(engine, &app, None)?,
+            };
+            upload(engine, &app, &image, &target)?;
         }
         Action::Promote {
             app,

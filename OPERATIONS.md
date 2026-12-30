@@ -4,7 +4,7 @@ This is an initial single-owner deployment. The gateway runs native OpenVPN, Cad
 
 ## Straylight CLI
 
-From the Straylight checkout, enter `./startdev` and install the Rust CLI with `cargo install --path cli --locked`. Add `$HOME/.cargo/bin` to your PATH. The Nix shell supplies Rust, Terraform, and an AWS CLI with browser-login support. App checks and uploads use Docker by default. For a local Podman installation, pass `--engine podman` to `straylight app check` and `straylight app upload`.
+From the Straylight checkout, enter `./startdev` and install the Rust CLI with `cargo install --path cli --locked`. Add `$HOME/.cargo/bin` to your PATH. The Nix shell supplies Rust, Terraform, and an AWS CLI with browser-login support. App builds, checks, and uploads use Docker by default. Pass `--engine podman` to use Podman.
 
 The development shell includes Podman. If the machine has no Podman image policy, the shell supplies the local-image export policy defined in `flake.nix`. The fallback permits local image exports and rejects registry pulls. Podman honors an existing user or system policy or an explicit `CONTAINERS_POLICY_JSON` setting. [Podman image policy](https://github.com/podman-container-tools/container-libs/blob/main/image/docs/containers-policy.json.5.md)
 
@@ -344,14 +344,14 @@ The app repo owns its Dockerfile, tests, and versioned images. Straylight owns t
 
 1. For an existing installation, plan and apply the bootstrap IAM updates as `admin` using [Bootstrap Terraform state](#bootstrap-terraform-state). In `terraform/straylight/terraform.tfvars`, set `app_pull_permissions_boundary_arn` to the bootstrap output of the same name. Review `AWS_PROFILE=straylight-operator ./deploy --plan` and deploy the main stack to create the dedicated artifact bucket and its S3 gateway endpoint. The endpoint has no hourly fee. [S3 gateway endpoints](https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html)
 2. Refresh the [CLI context](#straylight-cli) to pick up the app artifact bucket. For CI, give the app's publisher an identity scoped to its own `apps/<name>/` prefix. CI can register a release-only context with `straylight context add NAME --account ACCOUNT_ID --region AWS_REGION --bucket BUCKET`. The AWS credential chain still determines its credentials. You can also supply `--bucket`, `--region`, and `--profile` on individual release commands.
-3. From the app repo, build and test the image. Use the app name that you will add to Straylight Terraform. Upload prints a SHA-256 digest on stdout. Promote selects that digest for the host to deploy.
+3. From the app repo, use the app name that you will add to Straylight Terraform. By default, upload builds a `linux/amd64` image from the current directory, tags it as `<app>:<short HEAD commit>`, and prints the uploaded archive's SHA-256 digest. The build uses the working tree, including any local changes. Promote selects that digest for the host to deploy.
 
    ```bash
-   docker build --platform linux/amd64 --tag notes:local .
-   straylight app check --image notes:local
-   digest=$(straylight app upload --app notes --image notes:local)
+   digest=$(straylight app upload --app notes)
    straylight app promote --app notes --digest "$digest"
    ```
+
+   To build and check an image before uploading, use `straylight app build --app notes`, which prints the local image tag. Pass that tag to `straylight app check --image "$tag"` and `straylight app upload --app notes --image "$tag"`. You can use `app build --tag` to choose a custom tag or pass any compatible prebuilt image to `app upload --image`.
 
    For an HTTP smoke test, make `curlimages/curl:8.17.0` available locally and add `--smoke --port 8080 --health-path /health` to the check command, adjusting the port and path for the app. The check starts the image on an internal Docker network. Use `--env-file` with disposable settings for apps that require configuration to start. Upload preserves existing archives and never updates the release pointer. Record the digest with the app release for rollback.
 
@@ -412,6 +412,8 @@ accounts-dash = {
 Accounts Dash stores its SQLite database at `/data/accounts.db`. The dedicated encrypted volume keeps that path available across host replacements. Follow [the data volume setup](#run-an-app-with-a-separate-data-volume) to initialize a new volume before starting the app.
 
 For an existing deployment whose database is on the root disk, prepare a consistent copy of the recovered SQLite database before enabling `data_volume_size`. The gateway apply replaces the app host and attaches its new data volume. Restore `accounts.db` with UID `1000` on the prepared volume before starting Accounts Dash. If preparing the volume on the app host, stop `straylight-app-update.timer` and wait for any active update to finish before formatting and restoring the database. Start the updater after the restore. Keep the existing token encryption key in Secrets Manager so the restored Plaid links remain usable. Verify the database opens and that the linked institutions appear, then keep the same volume attached for subsequent deployments.
+
+For rollback during the migration, retain the source disk and its snapshot. To recover from a root disk snapshot, create a temporary volume from it and copy a consistent SQLite database onto the dedicated app volume. After the migration, snapshot the dedicated data volume with SQLite writes paused. Restore to a new volume and verify it before switching the app over. [AWS EBS snapshot guidance](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-creating-snapshot.html)
 
 On the gateway, deployment configures a private Squid listener with a separate destination allowlist per app. Only opted-in app security groups can connect. Accounts Dash sends its HTTPS requests through the listener, which permits CONNECT to `sandbox.plaid.com:443`. The app subnet keeps its existing private routes. [Plaid API environments and TLS](https://plaid.com/docs/api/)
 

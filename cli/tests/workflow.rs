@@ -29,6 +29,11 @@ with (work / "calls").open("a") as stream:
     stream.write(json.dumps([name, args]) + "\n")
 
 if name in ("docker", "podman"):
+    if args[0] == "build":
+        if os.environ.get("TEST_BUILD_FAIL"):
+            sys.exit("build failed")
+        print("container engine build output")
+        sys.exit(0)
     if args[:2] == ["image", "exists"]:
         sys.exit(1)
     if args[:2] == ["image", "inspect"]:
@@ -44,6 +49,9 @@ if name in ("docker", "podman"):
             member = tarfile.TarInfo("manifest.json")
             member.size = len(manifest)
             archive.addfile(member, BytesIO(manifest))
+elif name == "git":
+    assert args == ["rev-parse", "--short", "HEAD"]
+    print("d5feeb6")
 elif name == "aws":
     if "sts" in args:
         print(os.environ.get("TEST_AWS_ACCOUNT", "123456789012"))
@@ -132,7 +140,7 @@ impl Workspace {
         let directory = tempfile::tempdir().unwrap();
         let bin = directory.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        for program in ["aws", "docker", "podman", "terraform"] {
+        for program in ["aws", "docker", "git", "podman", "terraform"] {
             let command = bin.join(program);
             fs::write(&command, TOOL).unwrap();
             fs::set_permissions(command, fs::Permissions::from_mode(0o755)).unwrap();
@@ -233,7 +241,48 @@ fn uploads_and_promotes_without_touching_infrastructure() {
     let calls = work.calls();
     assert!(calls.contains("--expected-bucket-owner"));
     assert!(calls.contains("--if-match"));
+    assert!(!calls.contains("\"build\""));
     assert!(!calls.contains("terraform"));
+}
+
+#[test]
+fn builds_local_images_and_builds_before_uploading_by_default() {
+    let work = Workspace::new();
+    assert_eq!(
+        work.checked(&["app", "build", "--app", "notes", "--tag", "notes:custom"])
+            .trim(),
+        "notes:custom"
+    );
+    assert_eq!(
+        work.calls().trim(),
+        r#"["docker", ["build", "--platform", "linux/amd64", "--tag", "notes:custom", "."]]"#
+    );
+
+    let upload = [
+        "app", "upload", "--app", "notes", "--engine", "podman", "--bucket", BUCKET,
+    ];
+    let failed = work
+        .command(&upload)
+        .env("TEST_BUILD_FAIL", "1")
+        .output()
+        .unwrap();
+    assert!(Workspace::output_text(failed).contains("build for notes:d5feeb6 failed"));
+    assert!(!work.path().join("apps/notes").exists());
+
+    let digest = work.checked(&upload);
+    let digest = digest.trim();
+    let prefix = work.path().join("apps/notes");
+    let archive = fs::read(prefix.join(format!("releases/{digest}.tar.gz"))).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(&archive)), digest);
+    assert!(!prefix.join("deploy.sha256").exists());
+    let calls = work.calls();
+    let build = calls
+        .rfind(
+            r#"["podman", ["build", "--platform", "linux/amd64", "--tag", "notes:d5feeb6", "."]]"#,
+        )
+        .unwrap();
+    let export = calls.find(r#"["podman", ["image", "save""#).unwrap();
+    assert!(build < export);
 }
 
 #[test]
