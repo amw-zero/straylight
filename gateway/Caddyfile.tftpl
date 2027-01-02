@@ -23,7 +23,7 @@
     }
 }
 
-*.apps.${domain} {
+(gateway_tls) {
     bind 10.8.0.1
     tls {
         dns route53 {
@@ -32,24 +32,25 @@
         # Use the VPC resolver for propagation checks so public DNS egress is unnecessary.
         resolvers 169.254.169.253
     }
+}
 
-    @auth host auth.apps.${domain}
-    handle @auth {
-        request_header -Remote-*
-        request_header -X-Forwarded-*
-        request_header -Forwarded
-        request_header -X-Real-IP
-        reverse_proxy 127.0.0.1:9091
-    }
+auth.apps.${domain} {
+    import gateway_tls
+    request_header -Remote-*
+    request_header -X-Forwarded-*
+    request_header -Forwarded
+    request_header -X-Real-IP
+    reverse_proxy 127.0.0.1:9091
+}
 %{ for name, upstream in applications ~}
 
-    @${name} host ${name}.apps.${domain}
-    handle @${name} {
-        import authenticated ${upstream}
-    }
+${name}.apps.${domain} {
+    import gateway_tls
+    import authenticated ${upstream}
+}
 %{ endfor ~}
 
-    handle {
-        abort
-    }
+https:// {
+    bind 10.8.0.1
+    abort
 }

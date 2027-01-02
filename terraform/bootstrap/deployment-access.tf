@@ -82,10 +82,25 @@ resource "aws_iam_policy" "straylight_gateway_boundary" {
         Effect   = "Allow"
         Action   = "route53:ChangeResourceRecordSets"
         Resource = local.deployment_zone
-        Condition = { "ForAllValues:StringEquals" = {
-          "route53:ChangeResourceRecordSetsNormalizedRecordNames" = "_acme-challenge.apps.${local.deployment_domain}"
-          "route53:ChangeResourceRecordSetsRecordTypes"           = "TXT"
-        } }
+        Condition = {
+          "ForAllValues:StringLike" = {
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames" = [
+              "_acme-challenge.apps.${local.deployment_domain}",
+              "_acme-challenge.?*.apps.${local.deployment_domain}",
+            ]
+          }
+          # IAM wildcards can span dots. Limit app names to one DNS label.
+          "ForAllValues:StringNotLike" = {
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames" = "_acme-challenge.*.*.apps.${local.deployment_domain}"
+          }
+          "ForAllValues:StringEquals" = {
+            "route53:ChangeResourceRecordSetsRecordTypes" = "TXT"
+          }
+          Null = {
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames" = "false"
+            "route53:ChangeResourceRecordSetsRecordTypes"           = "false"
+          }
+        }
       },
       {
         Effect   = "Allow"

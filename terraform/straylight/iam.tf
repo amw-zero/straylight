@@ -30,7 +30,10 @@ data "aws_iam_policy_document" "dns" {
     condition {
       test     = "ForAllValues:StringEquals"
       variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
-      values   = ["_acme-challenge.apps.${local.domain}"]
+      values = concat(
+        ["_acme-challenge.apps.${local.domain}", "_acme-challenge.auth.apps.${local.domain}"],
+        [for app in keys(var.applications) : "_acme-challenge.${app}.apps.${local.domain}"],
+      )
     }
     condition {
       test     = "ForAllValues:StringEquals"

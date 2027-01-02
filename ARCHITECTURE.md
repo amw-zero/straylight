@@ -125,7 +125,7 @@ Hybrid key exchange addresses harvest-now-decrypt-later risk for tunnel traffic,
 
 Caddy listens on the VPN-facing address for HTTPS. Its administrative API is local-only. Do not open public ports 80/443 for certificates. With Docker, explicitly bind published ports to the VPN address, account for Docker's firewall behavior, and verify actual listener exposure after reboot.
 
-Build or obtain a version-pinned Caddy binary/image containing the compatible Route 53 DNS provider module. Use Let's Encrypt ACME DNS-01 validation with a wildcard certificate for `*.apps.example.net`. Persist Caddy certificate/key storage with restrictive file permissions. Test ACME staging before production. No public HTTP challenge and no per-app certificates are required. Restrict the Caddy AWS instance role to the required hosted-zone record reads and ACME TXT record changes (plus necessary discovery/change-status permissions); prefer IMDSv2 and temporary role credentials over static keys. Verify plugin credential access, including from its container if used. Do not grant application instances DNS-write permissions or access to the gateway's metadata endpoint.
+Build or obtain a version-pinned Caddy binary/image containing the compatible Route 53 DNS provider module. Use Let's Encrypt ACME DNS-01 validation for a single-name certificate for each app and the auth portal. Separate certificates prevent HTTP/2 connection coalescing across these hostnames. Persist Caddy certificate/key storage with restrictive file permissions. Test ACME staging before production. Restrict the Caddy AWS instance role to the required hosted-zone record reads and ACME TXT record changes (plus necessary discovery/change-status permissions); prefer IMDSv2 and temporary role credentials over static keys. Verify plugin credential access, including from its container if used. Do not grant application instances DNS-write permissions or access to the gateway's metadata endpoint.
 
 Caddy sends an authorization subrequest to Authelia using its documented forward-auth integration. Authelia listens on a private internal endpoint; its portal is available through Caddy at `auth.apps.example.net`, without recursively authenticating the login page. All application hosts must use a shared, fail-closed authenticated route policy. Unknown hosts must not reach an application. Reject or overwrite spoofable identity and forwarding headers; do not trust arbitrary proxies. Do not expose direct backend routes.
 
@@ -140,7 +140,7 @@ notes.apps.example.net {
 }
 ```
 
-Define the shared snippet once using the official version-matched Caddy/Authelia integration; configure wildcard TLS and bind constraints separately. Validate actual configuration, including when auth is unavailable.
+Define the shared snippet once using the official version-matched Caddy/Authelia integration. Configure TLS and bind constraints separately. Validate actual configuration, including when auth is unavailable.
 
 ### Browser request
 
@@ -173,7 +173,7 @@ Tests should demonstrate the negative path, not just successful login. An unexec
 | N2 | Valid device profile connects; missing/untrusted/revoked client certificates fail; server identity mismatch fails; an already connected revoked device loses access. | VPN logs, connection outcomes, CRL and session termination |
 | N3 | Hybrid PQ group negotiated by actual iOS and desktop clients; classical-only negotiation fails. | Version/build matrix and handshake evidence |
 | N4 | VPN client can reach Caddy but cannot reach apps by private IP/port, internal auth port, admin API, metadata endpoint or another VPN client; ordinary internet traffic does not traverse the tunnel. | Negative connection tests, routes, public IP comparison |
-| T1 | Safari/desktop browser trusts HTTPS without custom root install or warning; wildcard certificate covers both auth and app hosts; cert renewal works without public HTTP ingress. | Browser checks, certificate inspection, ACME staging/renewal evidence |
+| T1 | Safari/desktop browser trusts HTTPS without custom root install or warning. Each app and the auth portal serve certificates valid only for their own hostname. Renewal works without public HTTP ingress. | Browser checks, certificate inspection, ACME staging/renewal evidence |
 | A1 | Trusted VPN device without a user session cannot fetch app content; correct login alone is insufficient when MFA is required; password + MFA grants access. | HTTP/browser results against app root and protected API/static paths |
 | A2 | Expired, altered or logged-out session is denied; valid session works across a second configured app. | Cookie/session tests |
 | A3 | Authelia down or returns a non-allow response -> application inaccessible; unknown host, spoofed forwarded/identity headers, alternate ports and IP requests cannot bypass policy. | Negative tests; backend request logs |
